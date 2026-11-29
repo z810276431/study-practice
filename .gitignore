@@ -16,3 +16,12 @@ obj/
 
 # Release packaging
 dist/
+
+# Personal settings
+/conf/*.ini
+/conf/*.tmp
+
+# Update staging and local installation manifest
+/.update/
+/defaults/
+/update.json

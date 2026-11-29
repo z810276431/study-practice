@@ -4,14 +4,17 @@ using System.Drawing;
 using System.IO;
 using System.Speech.Synthesis;
 using System.Windows.Forms;
+using PracticeUpdates;
 
 namespace PracticeToolkit
 {
     internal static class Program
     {
+        /// <summary>进入窗口前检查安装状态；恢复必须在外部进程中完成。</summary>
         [STAThread]
         private static void Main()
         {
+            if (!UpdateBootstrap.AllowStart(AppDomain.CurrentDomain.BaseDirectory)) return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new ToolkitForm());
@@ -26,13 +29,16 @@ namespace PracticeToolkit
         private Button _arithmeticButton;
         private Button _scenarioButton;
         private Label _statusLabel;
+        private UpdatePanel _updates;
+        private bool _checkOnShown = true;
 
+        /// <summary>保留练习入口的键盘顺序，增加不抢焦点的后台更新区。</summary>
         public ToolkitForm()
         {
             Text = "学习练习小工具整合包";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(620, 540);
-            Size = new Size(720, 620);
+            MinimumSize = new Size(620, 640);
+            Size = new Size(720, 800);
             Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Regular, GraphicsUnit.Point);
             AutoScaleMode = AutoScaleMode.Dpi;
             AccessibleName = "学习练习小工具整合包";
@@ -44,6 +50,7 @@ namespace PracticeToolkit
             {
                 try { _pinyinButton.Focus(); } catch { }
                 Say("学习练习小工具整合包。请选择工具。第一个，拼音打字练习。第二个，数学加减乘除算术练习。第三个，情景数学应用题练习。");
+                if (_checkOnShown) _updates.OnLauncherShown();
             };
             FormClosed += delegate
             {
@@ -52,21 +59,24 @@ namespace PracticeToolkit
             };
         }
 
+        /// <summary>在现有工具按钮后添加版本、说明及更新操作。</summary>
         private void BuildUi()
         {
             var layout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 8,
+                RowCount = 9,
+                AutoScroll = true,
                 Padding = new Padding(24)
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 34F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 33F));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 33F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -138,7 +148,9 @@ namespace PracticeToolkit
             layout.Controls.Add(_scenarioButton, 0, 4);
             layout.Controls.Add(_statusLabel, 0, 5);
             layout.Controls.Add(help, 0, 6);
-            layout.Controls.Add(close, 0, 7);
+            _updates = new UpdatePanel(AppDomain.CurrentDomain.BaseDirectory, new HttpUpdateTransport(), Say);
+            layout.Controls.Add(_updates, 0, 7);
+            layout.Controls.Add(close, 0, 8);
             Controls.Add(layout);
             CancelButton = close;
         }
@@ -148,6 +160,9 @@ namespace PracticeToolkit
             var button = new Button
             {
                 Dock = DockStyle.Fill,
+                MinimumSize = new Size(0, 88),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 TextAlign = ContentAlignment.MiddleLeft,
                 Text = title + "\r\n" + description,
                 Font = new Font(Font.FontFamily, 13F, FontStyle.Regular),

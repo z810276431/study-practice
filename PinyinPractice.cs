@@ -6,12 +6,14 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using PracticeControls;
 using System.Speech.Synthesis;
 
 namespace PinyinPractice
 {
     internal static class Program
     {
+        /// <summary>自测不参与更新；正常启动先处理可能中断的安装。</summary>
         [STAThread]
         private static void Main(string[] args)
         {
@@ -21,6 +23,7 @@ namespace PinyinPractice
                 return;
             }
 
+            if (!PracticeUpdates.UpdateBootstrap.AllowStart(AppDomain.CurrentDomain.BaseDirectory)) return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
@@ -684,6 +687,7 @@ namespace PinyinPractice
 
     public sealed class MainForm : Form
     {
+        private readonly PracticeSettings _settings = new PracticeSettings("pinyin");
         private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
         private readonly List<WordItem> _words = new List<WordItem>();
         private readonly Random _rng = new Random();
@@ -721,6 +725,8 @@ namespace PinyinPractice
             AccessibleDescription = "听读音，输入拼音，按回车或空格确认的拼音打字练习程序。";
 
             BuildUi();
+            _randomCheck.Checked = _settings.GetBoolean("randomOrder", true);
+            SaveSettings();
             InitSpeech();
             LoadWords();
 
@@ -868,6 +874,7 @@ namespace PinyinPractice
             {
                 _randomOrder = _randomCheck.Checked;
                 UpdateStatus(_randomOrder ? "已切换为随机抽取词语。" : "已切换为按词库顺序练习。", false);
+                SaveSettings();
             };
 
             var help = new Label
@@ -978,6 +985,13 @@ namespace PinyinPractice
                 list[i] = list[j];
                 list[j] = tmp;
             }
+        }
+
+        /// <summary>随机顺序开关改变后立即保存，下次启动在首题前恢复。</summary>
+        private void SaveSettings()
+        {
+            _settings.Set("randomOrder", _randomOrder);
+            if (!_settings.Save()) UpdateStatus("状态：" + _settings.Error, true);
         }
 
         private void MainForm_Shown(object sender, EventArgs e)

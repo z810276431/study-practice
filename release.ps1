@@ -1,17 +1,17 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    一键发版：编译 -> 测试 -> 打包 -> 提交并推送 GitHub -> 创建/更新 Release 并替换附件。
+    一键发版：编译 -> 测试 -> 打包 -> 提交并推送 GitHub -> 草稿上传完整后公开 Release。
 
 .DESCRIPTION
     默认行为（不带参数）：
       1. 检查仓库与 GitHub 凭据
-      2. 运行 build.cmd 编译三个程序
+      2. 运行 build.cmd 编译整合包、三个练习程序与更新器
       3. 运行 test.cmd 执行全部逻辑与键盘回归测试（-SkipTests 可跳过）
       4. 打包 dist\PracticeToolkit-<版本>-win.zip
       5. git add -A 并提交（无变更则跳过）
       6. 推送分支、创建并推送标签
-      7. 创建或更新 GitHub Release，替换同名附件
+      7. 创建或续传草稿 Release，校验完整附件后公开，已公开版本不覆盖
 
     GitHub 令牌优先取环境变量 GH_TOKEN / GITHUB_TOKEN，
     否则从 git credential 读取 github.com 的凭据（Windows 凭据管理器）。
@@ -36,7 +36,7 @@
     跳过编译与测试，直接用现有 exe 打包。
 
 .PARAMETER Force
-    标签已存在且指向其他提交时，强制移动标签并覆盖推送。
+    仅对未公开版本强制移动标签；已公开 Release 仍禁止覆盖。
 
 .PARAMETER DryRun
     只编译、测试、打包并打印计划，不做提交、推送或 Release 操作。
@@ -182,11 +182,13 @@ function Get-RepoSlug {
 function ConvertTo-VersionText {
     param([string]$Text)
     $clean = $Text.Trim().TrimStart('v', 'V')
+    if ($clean -notmatch '^\d+\.\d+\.\d+$') { Fail "版本号应为三段数字：$Text" }
     $parsed = [version]'0.0.0'
     if (-not [version]::TryParse($clean, [ref]$parsed)) {
         Fail "版本号格式不正确：$Text（应形如 v1.2.0）"
     }
-    return $clean
+    if ($parsed.Major -gt 65534 -or $parsed.Minor -gt 65534 -or $parsed.Build -gt 65534) { Fail '版本号超出程序集支持范围。' }
+    return $parsed.ToString(3)
 }
 
 function Get-LatestVersionText {
@@ -215,9 +217,15 @@ function Get-LatestVersionText {
 
 function New-PlannedVersion {
     $latest = Get-LatestVersionText
-    if (-not $latest) { return '1.0.0' }
-    $parsed = [version]$latest
-    return ('{0}.{1}.{2}' -f $parsed.Major, $parsed.Minor, ($parsed.Build + 1))
+    $planned = '1.0.0'
+    if ($latest) {
+        $parsed = [version]$latest
+        $planned = ('{0}.{1}.{2}' -f $parsed.Major, $parsed.Minor, ($parsed.Build + 1))
+    }
+    # 开发中的版本源可以高于已发标签，不因默认发版而把程序降级。
+    $localVersion = ConvertTo-VersionText ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'version.txt')).Trim())
+    if ([version]$localVersion -gt [version]$planned) { return $localVersion }
+    return $planned
 }
 
 function Get-Sha256 {
@@ -235,6 +243,35 @@ function Get-Sha256 {
     $builder = New-Object System.Text.StringBuilder
     foreach ($byte in $hash) { [void]$builder.Append($byte.ToString('x2')) }
     return $builder.ToString()
+}
+
+function Assert-ReleaseDraft {
+    param($Release, [string]$Tag)
+    # 两次检查共用同一条规则，任何公开版本均不可续传或覆盖。
+    if ($null -ne $Release -and -not $Release.draft) { throw "$Tag 已公开，请递增版本号，不能替换附件。" }
+}
+
+function Assert-ReleaseVersion {
+    param([string]$Version, $PublishedLatest)
+    # 防止显式指定旧版本后把 GitHub 最新版入口回退，导致其他客户端错过升级。
+    if ($null -ne $PublishedLatest -and [version]$Version -le [version](ConvertTo-VersionText $PublishedLatest.tag_name)) {
+        throw '正式版本必须高于当前公开版本，不能将更新入口指向旧版本。'
+    }
+}
+
+function Assert-ReleaseAssets {
+    param([object[]]$Assets, [object[]]$Files)
+    # 只有服务端已完整接收的唯一同名附件才算就绪；提供 digest 时一并核对。
+    foreach ($file in $Files) {
+        $matches = @($Assets | Where-Object { $_.name -ceq $file.Name -and $_.state -eq 'uploaded' })
+        if ($matches.Count -ne 1 -or [long]$matches[0].size -ne (Get-Item -LiteralPath $file.Path).Length) {
+            throw "发布附件不完整：$($file.Name)，草稿将保持未公开。"
+        }
+        $digestProperty = $matches[0].PSObject.Properties['digest']
+        if ($null -ne $digestProperty -and $digestProperty.Value -and $digestProperty.Value -cne ('sha256:' + (Get-Sha256 $file.Path))) {
+            throw "发布附件哈希不一致：$($file.Name)，草稿将保持未公开。"
+        }
+    }
 }
 
 function New-ReleaseNotes {
@@ -272,12 +309,14 @@ function New-ReleaseNotes {
     $lines.Add('| PinyinPractice.exe | 拼音打字练习，可独立运行 |')
     $lines.Add('| ArithmeticPractice.exe | 数学加减乘除算术练习，可独立运行 |')
     $lines.Add('| ScenarioMathPractice.exe | 情景数学应用题练习，可独立运行 |')
+    $lines.Add('| PracticeUpdater.exe | 自动更新器，请通过启动器使用 |')
     $lines.Add('')
     $lines.Add('### 下载与安装')
     $lines.Add('')
     $lines.Add(('1. 下载 `{0}` 并解压到任意目录。' -f $ZipName))
     $lines.Add('2. 双击 `PracticeToolkit.exe`，选择要练习的工具。')
-    $lines.Add('3. 四个 exe 必须在同一目录；也可以直接运行单个练习程序。')
+    $lines.Add('3. 请完整解压；五个 exe 放在同一目录。练习程序也可独立运行。')
+    $lines.Add('4. 后续可在启动器检查并确认更新；个人配置和修改过的词库、题库会保留。')
     $lines.Add('')
     $lines.Add('### 运行要求')
     $lines.Add('')
@@ -350,6 +389,22 @@ try {
         Fail "GitHub API 访问失败：$($_.Exception.Message)"
     }
 
+    # 在本地构建、提交和推送之前拒绝覆盖公开版本，Force 也不能绕过。
+    $base = "https://api.github.com/repos/$script:Slug"
+    $existingRelease = $null
+    try { $existingRelease = Invoke-GitHubApi -Method Get -Uri "$base/releases/tags/$tag" }
+    catch {
+        if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+    }
+    Assert-ReleaseDraft -Release $existingRelease -Tag $tag
+    $publishedLatest = $null
+    try { $publishedLatest = Invoke-GitHubApi -Method Get -Uri "$base/releases/latest" }
+    catch {
+        if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+    }
+    Assert-ReleaseVersion -Version $Version -PublishedLatest $publishedLatest
+    [IO.File]::WriteAllText((Join-Path $root 'version.txt'), ($Version + [Environment]::NewLine), (New-Object Text.UTF8Encoding($false)))
+
     # ---------- 3. 编译
     Write-Step '编译程序'
     if ($SkipBuild) {
@@ -360,7 +415,7 @@ try {
         if ($LASTEXITCODE -ne 0) { Fail '编译失败，已中止发版。' }
     }
 
-    $exes = @('PracticeToolkit.exe', 'PinyinPractice.exe', 'ArithmeticPractice.exe', 'ScenarioMathPractice.exe')
+    $exes = @('PracticeToolkit.exe', 'PinyinPractice.exe', 'ArithmeticPractice.exe', 'ScenarioMathPractice.exe', 'PracticeUpdater.exe')
     foreach ($exe in $exes) {
         $path = Join-Path $root $exe
         if (-not (Test-Path $path)) { Fail "缺少可执行文件：$exe。请先完整编译。" }
@@ -379,36 +434,11 @@ try {
 
     # ---------- 5. 打包
     Write-Step '打包安装文件'
-    $dist = Join-Path $root 'dist'
-    $stage = Join-Path $dist "PracticeToolkit-$tag"
-    if (Test-Path $stage) { Remove-Item -Path $stage -Recurse -Force }
-    # 旧版安装包不必保留：每次发版都重新生成同名文件。
-    if (Test-Path $dist) {
-        Get-ChildItem -Path $dist -Filter 'PracticeToolkit-*-win.zip' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    }
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
-
-    # 面向使用者的安装包：只含程序、数据文件和说明，不打包任何编译与发版脚本。
-    $payload = @(
-        'PracticeToolkit.exe',
-        'PinyinPractice.exe',
-        'ArithmeticPractice.exe',
-        'ScenarioMathPractice.exe',
-        'words.txt',
-        '情景题库.txt',
-        'README.txt'
-    )
-    if (Test-Path (Join-Path $root '词库模板.txt')) { $payload += '词库模板.txt' }
-    foreach ($item in $payload) {
-        $source = Join-Path $root $item
-        if (Test-Path $source) { Copy-Item -Path $source -Destination $stage -Force }
-    }
-
-    $zipPath = Join-Path $dist $zipName
-    if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force }
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
+    $package = & (Join-Path $root 'package.ps1') -SourceRoot $root -Version $Version
+    $stage = $package.Stage
+    $zipPath = $package.ZipPath
     $zipSize = (Get-Item $zipPath).Length
-    $zipHash = Get-Sha256 $zipPath
+    $zipHash = $package.ZipHash
     Write-Info ("已生成 {0}（{1:N0} 字节）" -f $zipName, $zipSize)
     Write-Info "SHA256：$zipHash"
 
@@ -418,7 +448,7 @@ try {
         Write-Host '已指定 -DryRun，未提交、未推送、未创建 Release。' -ForegroundColor Yellow
         Write-Host "计划提交：$Message" -ForegroundColor Yellow
         Write-Host "计划标签：$tag" -ForegroundColor Yellow
-        Write-Host "计划附件：$zipName、$($exes -join '、')、words.txt" -ForegroundColor Yellow
+        Write-Host "计划附件：$zipName、完整程序与数据附件、update.json；上传完整后才公开。" -ForegroundColor Yellow
         exit 0
     }
 
@@ -477,16 +507,14 @@ try {
     Write-Info "已推送标签 $tag。"
 
     # ---------- 9. Release
-    Write-Step '创建或更新 GitHub Release'
-    $base = "https://api.github.com/repos/$script:Slug"
-    $release = $null
-    try {
-        $release = Invoke-GitHubApi -Method Get -Uri "$base/releases/tags/$tag"
-        Write-Info '已存在同一标签的 Release，将更新说明与附件。'
-    }
+    Write-Step '创建或续传 GitHub 草稿 Release'
+    $release = $existingRelease
+    # 提交、测试期间可能有其他发版者公开了版本，上传前必须再次确认。
+    try { $release = Invoke-GitHubApi -Method Get -Uri "$base/releases/tags/$tag" }
     catch {
-        $release = $null
+        if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
     }
+    Assert-ReleaseDraft -Release $release -Tag $tag
 
     $notesBody = New-ReleaseNotes -Tag $tag -Notes $Notes -NotesFile $NotesFile -ZipName $zipName -Sha256 $zipHash
     if (-not $release) {
@@ -495,31 +523,28 @@ try {
             target_commitish = $headBranch
             name             = "学习练习小工具整合包 $tag"
             body             = $notesBody
-            draft            = $false
+            draft            = $true
             prerelease       = $false
         } | ConvertTo-Json -Depth 5
         $release = Invoke-GitHubApi -Method Post -Uri "$base/releases" -Body $payloadJson
-        Write-Info "已创建 Release #$($release.id)。"
+        Write-Info "已创建草稿 Release #$($release.id)。"
     }
     else {
         $payloadJson = @{
             tag_name   = $tag
             name       = "学习练习小工具整合包 $tag"
             body       = $notesBody
-            draft      = $false
+            draft      = $true
             prerelease = $false
         } | ConvertTo-Json -Depth 5
         $release = Invoke-GitHubApi -Method Patch -Uri "$base/releases/$($release.id)" -Body $payloadJson
-        Write-Info "已更新 Release #$($release.id)。"
+        Write-Info "已续传草稿 Release #$($release.id)。"
     }
 
-    # 同名旧附件先删除，保证附件与本次构建一致
+    # 只替换未公开草稿的附件；所有用户文件始终不进入安装包和更新清单。
     $uploadFiles = @(@{ Path = $zipPath; Name = $zipName })
-    foreach ($exe in $exes) { $uploadFiles += @{ Path = (Join-Path $root $exe); Name = $exe } }
-    $wordsPath = Join-Path $root 'words.txt'
-    if (Test-Path $wordsPath) { $uploadFiles += @{ Path = $wordsPath; Name = 'words.txt' } }
-    $bankPath = Join-Path $root '情景题库.txt'
-    if (Test-Path $bankPath) { $uploadFiles += @{ Path = $bankPath; Name = '情景题库.txt' } }
+    foreach ($file in $package.Files) { $uploadFiles += @{ Path = $file.Path; Name = $file.Name } }
+    $uploadFiles += @{ Path = $package.ManifestPath; Name = 'update.json' }
 
     # 同名旧附件先删除，保证附件与本次构建一致。
     # 无附件时 API 可能返回空值、空数组或嵌套空数组，这里逐个校验对象类型，
@@ -573,8 +598,18 @@ try {
             Fail "上传附件 $($file.Name) 返回无法解析：$responseText"
         }
         if ([string]$parsed.state -ne 'uploaded') { Fail "上传附件 $($file.Name) 失败：$responseText" }
+        if ([string]$parsed.name -cne $file.Name -or [long]$parsed.size -ne (Get-Item -LiteralPath $file.Path).Length) {
+            Fail "上传附件名称或大小不一致：$($file.Name)，草稿将保持未公开。"
+        }
         Write-Info ("已上传 {0}（{1:N0} 字节）" -f $parsed.name, $parsed.size)
     }
+
+    # 再查询一次服务端附件，全部就绪后才让客户端发现新版本。
+    $verifiedAssets = @(Invoke-GitHubApi -Method Get -Uri "$base/releases/$($release.id)/assets")
+    Assert-ReleaseAssets -Assets $verifiedAssets -Files $uploadFiles
+    $publish = @{ draft=$false; prerelease=$false; make_latest='true' } | ConvertTo-Json
+    $release = Invoke-GitHubApi -Method Patch -Uri "$base/releases/$($release.id)" -Body $publish
+    Write-Info '全部附件校验完成，正式版本已公开。'
 
     # ---------- 10. 结果
     Write-Step '发版完成'

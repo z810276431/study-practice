@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Speech.Synthesis;
 using System.Windows.Forms;
+using PracticeControls;
 
 namespace ArithmeticPractice
 {
     internal static class Program
     {
+        /// <summary>保留自测入口，练习窗口启动前统一检查本地安装状态。</summary>
         [STAThread]
         private static void Main(string[] args)
         {
@@ -16,6 +18,7 @@ namespace ArithmeticPractice
                 Environment.Exit(ArithmeticSelfTest.Run());
                 return;
             }
+            if (!PracticeUpdates.UpdateBootstrap.AllowStart(AppDomain.CurrentDomain.BaseDirectory)) return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new ArithmeticForm());
@@ -165,16 +168,17 @@ namespace ArithmeticPractice
     {
         private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
         private readonly ArithmeticEngine _engine = new ArithmeticEngine(new Random());
+        private readonly PracticeSettings _settings = new PracticeSettings("arithmetic");
         private bool _speechOk;
         private ArithmeticProblem _current;
         private int _questionNumber;
         private int _correctCount;
         private int _wrongCount;
 
-        private ComboBox _operationBox;
-        private ComboBox _levelBox;
-        private ComboBox _operandCountBox;
-        private ComboBox _rangeBox;
+        private ConfirmedComboBox _operationBox;
+        private ConfirmedComboBox _levelBox;
+        private ConfirmedComboBox _operandCountBox;
+        private ConfirmedComboBox _rangeBox;
         private Label _operandCountLabel;
         private Label _rangeLabel;
         private Label _questionLabel;
@@ -196,8 +200,9 @@ namespace ArithmeticPractice
             AutoScaleMode = AutoScaleMode.Dpi;
             KeyPreview = true;
             AccessibleName = "数学加减乘除算术练习";
-            AccessibleDescription = "选择运算、级别和难度，听题后输入整数答案，按回车或空格确认。设置选项可用 Alt+1 到 Alt+4 键盘切换。";
+            AccessibleDescription = "选择运算、级别和难度，听题后输入整数答案，按回车或空格确认。Tab 定位设置，方向键浏览，Enter 确认并进入答案框；离开或 Esc 取消预选，鼠标点击立即生效。设置选项可用 Alt+1 到 Alt+4 键盘切换。";
             BuildUi();
+            RestoreSettings();
             InitSpeech();
             KeyDown += ArithmeticForm_KeyDown;
             Shown += delegate { NewProblem(true); try { _answerBox.Focus(); } catch { } };
@@ -248,8 +253,8 @@ namespace ArithmeticPractice
             {
                 AutoSize = true,
                 MaximumSize = new Size(860, 0),
-                Text = "初级：2个数求结果；中级：问号可在等式任意位置；高级：3至5个数。复合运算高级同时包含加法和减法。乘除法：初级固定9×9乘法表以内；中级和高级与范围联动，乘法因数、除法被除数不超过所选范围。设置选项可用键盘切换：Alt+1 运算类型、Alt+2 级别、Alt+3 范围、Alt+4 数量，每按一次切到下一项，无需鼠标。",
-                AccessibleName = "级别说明。初级两个数求结果；中级问号可在任意位置；高级三至五个数；复合高级同时有加法和减法。乘除法初级固定9×9乘法表以内，中级和高级与范围联动。设置选项可用 Alt+1、Alt+2、Alt+3、Alt+4 键盘切换，每按一次切到下一项。",
+                Text = "初级：2个数求结果；中级：问号可在等式任意位置；高级：3至5个数。复合运算高级同时包含加法和减法。乘除法：初级固定9×9乘法表以内；中级和高级与范围联动，乘法因数、除法被除数不超过所选范围。Tab 定位设置，方向键浏览，Enter 确认并进入答案框；离开或 Esc 取消预选，鼠标点击立即生效。设置选项也可用键盘切换：Alt+1 运算类型、Alt+2 级别、Alt+3 范围、Alt+4 数量，每按一次切到下一项，无需鼠标。",
+                AccessibleName = "级别说明。初级两个数求结果；中级问号可在任意位置；高级三至五个数；复合高级同时有加法和减法。乘除法初级固定9×9乘法表以内，中级和高级与范围联动。Tab 定位设置，方向键浏览，Enter 确认并进入答案框；离开或 Esc 取消预选，鼠标点击立即生效。设置选项可用 Alt+1、Alt+2、Alt+3、Alt+4 键盘切换，每按一次切到下一项。",
                 Margin = new Padding(0, 0, 0, 8)
             };
             _historyBox = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Color.White, AccessibleName = "答题记录", AccessibleDescription = "最近的题目、答案和对错记录。", TabStop = true };
@@ -257,19 +262,19 @@ namespace ArithmeticPractice
             layout.Controls.Add(title, 0, 0); layout.Controls.Add(settings, 0, 1); layout.Controls.Add(_progressLabel, 0, 2); layout.Controls.Add(_questionLabel, 0, 3); layout.Controls.Add(answerPrompt, 0, 4); layout.Controls.Add(_answerBox, 0, 5); layout.Controls.Add(buttons, 0, 6); layout.Controls.Add(_statusLabel, 0, 7); layout.Controls.Add(_historyBox, 0, 8);
             Controls.Add(layout);
 
-            _operationBox.SelectedIndexChanged += SettingsChanged;
-            _levelBox.SelectedIndexChanged += LevelChanged;
-            _operandCountBox.SelectedIndexChanged += SettingsChanged;
-            _rangeBox.SelectedIndexChanged += SettingsChanged;
+            _operationBox.SelectionConfirmed += SettingsChanged;
+            _levelBox.SelectionConfirmed += SettingsChanged;
+            _operandCountBox.SelectionConfirmed += SettingsChanged;
+            _rangeBox.SelectionConfirmed += SettingsChanged;
             UpdateOperandCountState();
             UpdateRangeState();
         }
 
         private static Label SettingsLabel(string text, int left) { return new Label { Text = text, AutoSize = true, Margin = new Padding(left, 7, 2, 0) }; }
-        private static ComboBox SettingsBox(string name, string description, int width, string[] items, int selected)
+        private static ConfirmedComboBox SettingsBox(string name, string description, int width, string[] items, int selected)
         {
-            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width, AccessibleName = name, AccessibleDescription = description };
-            box.Items.AddRange(items); box.SelectedIndex = selected; return box;
+            var box = new ConfirmedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width, AccessibleName = name, AccessibleDescription = description + "方向键浏览，回车确认并进入答案框；离开或按 Esc 取消预选，鼠标点击立即生效。" };
+            box.Items.AddRange(items); box.ConfirmSelection(selected); return box;
         }
 
         private void InitSpeech()
@@ -288,18 +293,18 @@ namespace ArithmeticPractice
             catch { _speechOk = false; }
         }
 
-        private OperationKind SelectedOperation { get { int i = _operationBox == null ? 0 : _operationBox.SelectedIndex; return i < 0 || i > 4 ? OperationKind.Mixed : (OperationKind)i; } }
-        private PracticeLevel SelectedLevel { get { int i = _levelBox == null ? 0 : _levelBox.SelectedIndex; return i < 0 || i > 2 ? PracticeLevel.Beginner : (PracticeLevel)i; } }
-        private int SelectedOperandCount { get { return _operandCountBox == null || _operandCountBox.SelectedIndex < 0 ? 3 : _operandCountBox.SelectedIndex + 3; } }
-        private int SelectedRange { get { if (_rangeBox == null) return 20; return _rangeBox.SelectedIndex == 0 ? 10 : (_rangeBox.SelectedIndex == 2 ? 100 : 20); } }
+        // 出题与选项联动只读取已确认值，避免方向键预览改变当前练习。
+        private OperationKind SelectedOperation { get { int i = _operationBox == null ? 0 : _operationBox.ConfirmedIndex; return i < 0 || i > 4 ? OperationKind.Mixed : (OperationKind)i; } }
+        private PracticeLevel SelectedLevel { get { int i = _levelBox == null ? 0 : _levelBox.ConfirmedIndex; return i < 0 || i > 2 ? PracticeLevel.Beginner : (PracticeLevel)i; } }
+        private int SelectedOperandCount { get { return _operandCountBox == null || _operandCountBox.ConfirmedIndex < 0 ? 3 : _operandCountBox.ConfirmedIndex + 3; } }
+        private int SelectedRange { get { if (_rangeBox == null) return 20; return _rangeBox.ConfirmedIndex == 0 ? 10 : (_rangeBox.ConfirmedIndex == 2 ? 100 : 20); } }
 
-        private void LevelChanged(object sender, EventArgs e) { UpdateOperandCountState(); SettingsChanged(sender, e); }
         private void UpdateOperandCountState()
         {
             bool advanced = SelectedLevel == PracticeLevel.Advanced;
             _operandCountBox.Enabled = advanced;
             _operandCountLabel.Enabled = advanced;
-            _operandCountBox.AccessibleDescription = advanced ? "高级练习使用的数字数量，可选择三、四或五。" : "只有高级练习可以设置数字数量。当前不可用。";
+            _operandCountBox.AccessibleDescription = advanced ? "高级练习使用的数字数量，可选择三、四或五。方向键浏览，回车确认，离开或 Esc 取消。" : "只有高级练习可以设置数字数量。当前不可用。";
         }
 
         /// <summary>初级乘除法固定 9×9 乘法表以内，此时停用范围下拉框；中级和高级与范围联动。</summary>
@@ -312,14 +317,40 @@ namespace ArithmeticPractice
             _rangeLabel.Enabled = !fixedByLevel;
             _rangeBox.AccessibleDescription = fixedByLevel
                 ? "初级乘法和除法固定在9×9乘法表以内。当前不可用。"
-                : "选择十以内、二十以内或一百以内。加减法的结果、乘法的因数、除法的被除数都不会超过所选范围；初级乘除法固定在9×9乘法表以内。";
+                : "选择十以内、二十以内或一百以内。加减法的结果、乘法的因数、除法的被除数都不会超过所选范围；初级乘除法固定在9×9乘法表以内。方向键浏览，回车确认，离开或 Esc 取消。";
         }
 
-        private void SettingsChanged(object sender, EventArgs e)
+        /// <summary>确认后才应用设置；相同选项只返回答案框，不清空已有练习。</summary>
+        private void SettingsChanged(object sender, SelectionConfirmedEventArgs e)
         {
             if (!IsHandleCreated || _questionLabel == null) return;
+            if (!e.Changed) { _answerBox.Focus(); return; }
+            UpdateOperandCountState();
             UpdateRangeState();
             _questionNumber = 0; _correctCount = 0; _wrongCount = 0; _historyBox.Clear(); NewProblem(true);
+            SaveSettings();
+        }
+
+        /// <summary>首题出现前恢复确认值，再统一更新数量和范围启停，避免启动时多次出题。</summary>
+        private void RestoreSettings()
+        {
+            _operationBox.RestoreSelection((int)_settings.GetEnum("operation", OperationKind.Mixed));
+            _levelBox.RestoreSelection((int)_settings.GetEnum("level", PracticeLevel.Beginner));
+            _operandCountBox.RestoreSelection(_settings.GetChoice("operandCount", 3, 3, 4, 5) - 3);
+            _rangeBox.RestoreSelection(Array.IndexOf(new[] { 10, 20, 100 }, _settings.GetChoice("range", 20, 10, 20, 100)));
+            UpdateOperandCountState();
+            UpdateRangeState();
+            SaveSettings();
+        }
+
+        /// <summary>只保存已确认设置；预览或取消不会覆盖上次配置，写入失败时保留练习功能。</summary>
+        private void SaveSettings()
+        {
+            _settings.Set("operation", SelectedOperation);
+            _settings.Set("level", SelectedLevel);
+            _settings.Set("operandCount", SelectedOperandCount);
+            _settings.Set("range", SelectedRange);
+            if (!_settings.Save()) UpdateStatus("状态：" + _settings.Error, true);
         }
 
         private void NewProblem(bool speak)
@@ -341,7 +372,7 @@ namespace ArithmeticPractice
 
         private string LevelText()
         {
-            string text = _levelBox == null || _levelBox.SelectedItem == null ? "初级" : _levelBox.SelectedItem.ToString();
+            string text = _levelBox == null || _levelBox.ConfirmedItem == null ? "初级" : _levelBox.ConfirmedItem.ToString();
             if (SelectedLevel == PracticeLevel.Advanced) text += "，" + SelectedOperandCount + "个数";
             if (SelectedOperation == OperationKind.Multiplication || SelectedOperation == OperationKind.Division)
                 text += "；乘除范围" + (SelectedLevel == PracticeLevel.Beginner ? "9×9乘法表以内" : SelectedRange + "以内");
@@ -396,18 +427,20 @@ namespace ArithmeticPractice
         }
 
         /// <summary>用键盘循环切换设置下拉框：每按一次切到下一项，切完自动换一题并播报。</summary>
-        private void CycleBox(ComboBox box, string name)
+        private void CycleBox(ConfirmedComboBox box, string name)
         {
             if (box == null) return;
+            _operationBox.CancelPreview(); _levelBox.CancelPreview();
+            _operandCountBox.CancelPreview(); _rangeBox.CancelPreview();
             if (!box.Enabled)
             {
                 UpdateStatus("状态：" + name + "选项当前不可用。", false);
                 Say(name + "选项当前不可用。", true);
                 return;
             }
-            int next = box.SelectedIndex < 0 ? 0 : (box.SelectedIndex + 1) % box.Items.Count;
-            box.SelectedIndex = next; // 触发 SettingsChanged，自动重置进度并换一题
-            Say(name + "：" + box.SelectedItem + "。", false);
+            int next = box.ConfirmedIndex < 0 ? 0 : (box.ConfirmedIndex + 1) % box.Items.Count;
+            box.ConfirmSelection(next);
+            Say(name + "：" + box.ConfirmedItem + "。", false);
         }
     }
 }

@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal enabledelayedexpansion
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -20,6 +21,15 @@ if not defined SPEECH (
 echo Using compiler: %CSC%
 echo Using System.Speech: %SPEECH%
 
+rem 所有程序从同一版本源生成程序集信息，测试与正式构建保持一致。
+set /p TOOLKIT_VERSION=<"%~dp0version.txt"
+echo %TOOLKIT_VERSION%| %WINDIR%\System32\findstr.exe /r /x "[0-9][0-9]*.[0-9][0-9]*.[0-9][0-9]*" >nul
+if errorlevel 1 exit /b 1
+if not exist "%~dp0obj" mkdir "%~dp0obj"
+>"%~dp0obj\VersionInfo.cs" echo [assembly: System.Reflection.AssemblyVersion^("%TOOLKIT_VERSION%.0"^)]
+>>"%~dp0obj\VersionInfo.cs" echo [assembly: System.Reflection.AssemblyFileVersion^("%TOOLKIT_VERSION%.0"^)]
+set SHARED="%~dp0obj\VersionInfo.cs" "%~dp0UpdateCore.cs" "%~dp0UpdateBootstrap.cs"
+
 call :compile winexe PinyinPractice.exe PinyinPractice.cs
 if errorlevel 1 exit /b 1
 call :compile exe PinyinPracticeTests.exe PinyinPractice.cs
@@ -34,15 +44,17 @@ call :compile_scenario exe ScenarioMathPracticeTests.exe
 if errorlevel 1 exit /b 1
 call :compile winexe PracticeToolkit.exe PracticeToolkit.cs
 if errorlevel 1 exit /b 1
+call :compile winexe PracticeUpdater.exe PracticeUpdater.cs
+if errorlevel 1 exit /b 1
 
-echo [OK] PracticeToolkit.exe, PinyinPractice.exe, ArithmeticPractice.exe and ScenarioMathPractice.exe created.
+echo [OK] PracticeToolkit.exe, three practice tools and PracticeUpdater.exe created.
 exit /b 0
 
 :compile_scenario
 set "TARGET=%~1"
 set "OUTPUT=%~2"
 echo Building %OUTPUT%...
-"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" "%~dp0ScenarioMathEngine.cs" "%~dp0ScenarioMathPractice.cs"
+"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% "%~dp0PracticeSettings.cs" "%~dp0ConfirmedComboBox.cs" /resource:"%~dp0情景题库.txt",PracticeScenarioBank "%~dp0ScenarioMathEngine.cs" "%~dp0ScenarioMathPractice.cs"
 if errorlevel 1 (
   echo [ERROR] Failed to build %OUTPUT%.
   exit /b 1
@@ -53,7 +65,7 @@ exit /b 0
 set "TARGET=%~1"
 set "OUTPUT=%~2"
 echo Building %OUTPUT%...
-"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" "%~dp0ArithmeticEngine.cs" "%~dp0ArithmeticPractice.cs"
+"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% "%~dp0PracticeSettings.cs" "%~dp0ConfirmedComboBox.cs" "%~dp0ArithmeticEngine.cs" "%~dp0ArithmeticPractice.cs"
 if errorlevel 1 (
   echo [ERROR] Failed to build %OUTPUT%.
   exit /b 1
@@ -65,7 +77,9 @@ set "TARGET=%~1"
 set "OUTPUT=%~2"
 set "SOURCE=%~3"
 echo Building %OUTPUT%...
-"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" "%~dp0%SOURCE%"
+set "EXTRA="
+if "%SOURCE%"=="PracticeToolkit.cs" set EXTRA="%~dp0UpdateClient.cs" "%~dp0UpdatePanel.cs"
+"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %EXTRA% "%~dp0PracticeSettings.cs" "%~dp0%SOURCE%"
 if errorlevel 1 (
   echo [ERROR] Failed to build %OUTPUT%.
   exit /b 1

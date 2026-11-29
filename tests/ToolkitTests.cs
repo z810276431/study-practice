@@ -22,6 +22,7 @@ internal static class ToolkitTests
             using (var form = new ToolkitForm())
             {
                 SetField(form, "_speechOk", false);
+                SetField(form, "_checkOnShown", false);
                 form.Show();
                 Application.DoEvents();
                 var pinyin = Field<Button>(form, "_pinyinButton");
@@ -37,6 +38,9 @@ internal static class ToolkitTests
                 Assert(File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Convert.ToString(arithmetic.Tag))),
                     "arithmetic executable is beside launcher");
                 Assert(form.AcceptButton == null && form.CancelButton != null, "launcher uses normal button Space/Enter behavior and supports Escape");
+                var updates = Field<Control>(form, "_updates");
+                Assert(updates.AccessibleName.Contains("更新"), "launcher exposes accessible update area");
+                Assert(Field<Button>(updates, "_check").Text.Contains("检查更新"), "launcher exposes manual update check");
 
                 int pinyinBefore = RunningProcessCount("PinyinPractice");
                 pinyin.Focus();
@@ -51,6 +55,26 @@ internal static class ToolkitTests
                 arithmetic.PerformClick();
                 Assert(WaitForProcessCount("ArithmeticPractice", arithmeticBefore + 1), "arithmetic launcher option starts independent arithmetic process");
                 StopNewProcesses("ArithmeticPractice", arithmeticBefore);
+                using (var bitmap = new System.Drawing.Bitmap(form.Width, form.Height))
+                { form.DrawToBitmap(bitmap, new System.Drawing.Rectangle(0, 0, form.Width, form.Height)); bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "toolkit-layout-test.png")); }
+                Field<Button>(updates, "_install").Visible = true;
+                Field<Button>(updates, "_later").Visible = true;
+                var notes = Field<TextBox>(updates, "_notes");
+                notes.Text = "新版本更新说明。\r\n词库、题库及键盘操作改进。"; notes.Visible = true;
+                Field<Label>(updates, "_status").Text = "发现新版本 9.9.9，可选择立即更新或稍后。";
+                Application.DoEvents();
+                using (var bitmap = new System.Drawing.Bitmap(form.Width, form.Height))
+                { form.DrawToBitmap(bitmap, new System.Drawing.Rectangle(0, 0, form.Width, form.Height)); bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "toolkit-offer-layout-test.png")); }
+                Assert(Field<Button>(form, "_scenarioButton").Height >= 80, "release notes do not clip scenario button description");
+                Assert(pinyin.Bottom <= arithmetic.Top && arithmetic.Bottom <= Field<Button>(form, "_scenarioButton").Top, "expanded updates do not overlap practice buttons");
+                var scenario = Field<Button>(form, "_scenarioButton");
+                Assert(scenario.Height >= scenario.GetPreferredSize(new System.Drawing.Size(scenario.Width, 0)).Height, "scenario description fits expanded update layout");
+                form.Size = form.MinimumSize;
+                Application.DoEvents();
+                Assert(pinyin.Bottom <= arithmetic.Top && arithmetic.Bottom <= Field<Button>(form, "_scenarioButton").Top, "minimum window keeps tools in separate rows");
+                Assert(scenario.Height >= scenario.GetPreferredSize(new System.Drawing.Size(scenario.Width, 0)).Height, "scenario description fits minimum window");
+                Field<Button>(updates, "_check").Focus(); Application.DoEvents();
+                Assert(Field<Button>(updates, "_check").Focused, "minimum window scrolls keyboard focus to update actions");
                 form.Close();
             }
             Console.WriteLine("TOOLKIT TESTS: PASS (" + _checks + " checks)");

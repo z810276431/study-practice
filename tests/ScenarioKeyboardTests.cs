@@ -41,31 +41,31 @@ internal static class ScenarioKeyboardTests
                 Assert(question.Text.IndexOf('{') < 0, "scenario text has placeholders filled");
 
                 // 切换级别与类别仍能出题。
-                level.SelectedIndex = 1;
+                DropdownKeyboardChecks.Confirm(level, 1);
                 Application.DoEvents();
                 Assert(Field<ScenarioProblem>(form, "_current") != null, "intermediate produces problems");
-                level.SelectedIndex = 2;
+                DropdownKeyboardChecks.Confirm(level, 2);
                 Application.DoEvents();
                 Assert(Field<ScenarioProblem>(form, "_current") != null, "advanced produces problems");
-                level.SelectedIndex = 0;
-                category.SelectedIndex = 3; // 乘法
+                DropdownKeyboardChecks.Confirm(level, 0);
+                DropdownKeyboardChecks.Confirm(category, 3); // 乘法
                 Application.DoEvents();
                 Assert(Field<ScenarioProblem>(form, "_current") != null, "multiplication category produces problems");
                 Assert(!range.Enabled, "beginner multiplication category disables range selector");
-                category.SelectedIndex = 4; // 除法
+                DropdownKeyboardChecks.Confirm(category, 4); // 除法
                 Application.DoEvents();
                 Assert(Field<ScenarioProblem>(form, "_current") != null, "division category produces problems");
                 Assert(!range.Enabled, "beginner division category disables range selector");
-                category.SelectedIndex = 2; // 减法
+                DropdownKeyboardChecks.Confirm(category, 2); // 减法
                 Application.DoEvents();
                 Assert(range.Enabled, "subtraction category re-enables range selector");
-                level.SelectedIndex = 1; // 中级
-                category.SelectedIndex = 3; // 乘法
+                DropdownKeyboardChecks.Confirm(level, 1); // 中级
+                DropdownKeyboardChecks.Confirm(category, 3); // 乘法
                 Application.DoEvents();
                 Assert(Field<ScenarioProblem>(form, "_current") != null, "intermediate multiplication produces problems");
                 Assert(range.Enabled, "intermediate multiplication links range selector");
-                level.SelectedIndex = 0;
-                category.SelectedIndex = 0;
+                DropdownKeyboardChecks.Confirm(level, 0);
+                DropdownKeyboardChecks.Confirm(category, 0);
 
                 // F5 保留输入与光标。
                 var current = Field<ScenarioProblem>(form, "_current");
@@ -132,9 +132,9 @@ internal static class ScenarioKeyboardTests
                 Assert(level.SelectedIndex == 1, "Alt+2 cycles practice level");
                 Call(form, "ScenarioForm_KeyDown", form, new KeyEventArgs(Keys.Alt | Keys.D3));
                 Assert(range.SelectedIndex == 2, "Alt+3 cycles number range");
-                level.SelectedIndex = 0;
-                category.SelectedIndex = 0;
-                range.SelectedIndex = 1;
+                DropdownKeyboardChecks.Confirm(level, 0);
+                DropdownKeyboardChecks.Confirm(category, 0);
+                DropdownKeyboardChecks.Confirm(range, 1);
                 Application.DoEvents();
 
                 // 换一题增加题号。
@@ -143,6 +143,12 @@ internal static class ScenarioKeyboardTests
                 Application.DoEvents();
                 Assert(Field<int>(form, "_questionNumber") == beforeNext + 1, "new problem advances question number");
 
+                // 与算术窗口共用相同交互检查，防止两个工具的确认规则发生分歧。
+                _checks += DropdownKeyboardChecks.Run(form, input,
+                    new[] { category, level, range },
+                    delegate { DropdownKeyboardChecks.Confirm(category, 0); DropdownKeyboardChecks.Confirm(level, 0);
+                        DropdownKeyboardChecks.Confirm(range, 1); }, "ScenarioForm_KeyDown");
+
                 form.Close();
             }
 
@@ -150,6 +156,7 @@ internal static class ScenarioKeyboardTests
             using (var toolkit = new PracticeToolkit.ToolkitForm())
             {
                 SetField(toolkit, "_speechOk", false);
+                SetField(toolkit, "_checkOnShown", false);
                 toolkit.Show();
                 Application.DoEvents();
                 var scenarioButton = Field<Button>(toolkit, "_scenarioButton");

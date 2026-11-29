@@ -37,23 +37,23 @@ internal static class ArithmeticKeyboardTests
                 Assert(level.Items.Count == 3 && level.SelectedIndex == 0, "level group offers beginner, intermediate and advanced");
                 Assert(!operandCount.Enabled && operandCount.Items.Count == 3 && operandCount.SelectedIndex == 0,
                     "operand count defaults to three and is disabled below advanced");
-                level.SelectedIndex = 1;
+                DropdownKeyboardChecks.Confirm(level, 1);
                 Application.DoEvents();
                 problem = Field<ArithmeticProblem>(form, "_current");
                 Assert(problem.Numbers.Length == 2 && !operandCount.Enabled, "intermediate uses two numbers and keeps count disabled");
                 Assert(problem.DisplayText.IndexOf('?') >= 0, "intermediate renders an unknown equation position");
-                level.SelectedIndex = 2;
+                DropdownKeyboardChecks.Confirm(level, 2);
                 Application.DoEvents();
                 Assert(operandCount.Enabled, "advanced enables operand count selector");
                 foreach (int selected in new[] { 0, 1, 2 })
                 {
-                    operandCount.SelectedIndex = selected;
+                    DropdownKeyboardChecks.Confirm(operandCount, selected);
                     Application.DoEvents();
                     problem = Field<ArithmeticProblem>(form, "_current");
                     Assert(problem.Numbers.Length == selected + 3, "advanced generates selected operand count " + (selected + 3));
                 }
-                operation.SelectedIndex = 0;
-                operandCount.SelectedIndex = 0;
+                DropdownKeyboardChecks.Confirm(operation, 0);
+                DropdownKeyboardChecks.Confirm(operandCount, 0);
                 Application.DoEvents();
                 problem = Field<ArithmeticProblem>(form, "_current");
                 Assert(Array.IndexOf(problem.Operators, OperationKind.Addition) >= 0 && Array.IndexOf(problem.Operators, OperationKind.Subtraction) >= 0,
@@ -61,41 +61,41 @@ internal static class ArithmeticKeyboardTests
 
                 // 乘除法：初级固定 9×9 乘法表以内（停用范围下拉框）；
                 // 中级和高级与范围联动（范围下拉框可用）。
-                operation.SelectedIndex = 3; // 乘法（当前级别：高级）
+                DropdownKeyboardChecks.Confirm(operation, 3); // 乘法（当前级别：高级）
                 Application.DoEvents();
                 Assert(rangeBox.Enabled, "advanced multiplication links range selector");
-                operation.SelectedIndex = 4; // 除法
+                DropdownKeyboardChecks.Confirm(operation, 4); // 除法
                 Application.DoEvents();
                 Assert(rangeBox.Enabled, "advanced division links range selector");
-                operation.SelectedIndex = 0;
+                DropdownKeyboardChecks.Confirm(operation, 0);
                 Application.DoEvents();
                 Assert(rangeBox.Enabled, "mixed operation keeps range selector enabled");
-                level.SelectedIndex = 0; // 初级
+                DropdownKeyboardChecks.Confirm(level, 0); // 初级
                 Application.DoEvents();
-                operation.SelectedIndex = 3; // 乘法
+                DropdownKeyboardChecks.Confirm(operation, 3); // 乘法
                 Application.DoEvents();
                 Assert(!rangeBox.Enabled, "beginner multiplication disables range selector");
                 problem = Field<ArithmeticProblem>(form, "_current");
                 Assert(problem.Numbers.All(n => n >= 1 && n <= 9) && problem.Answer <= 81,
                     "beginner multiplication stays within the 9x9 table");
-                operation.SelectedIndex = 4; // 除法
+                DropdownKeyboardChecks.Confirm(operation, 4); // 除法
                 Application.DoEvents();
                 Assert(!rangeBox.Enabled, "beginner division disables range selector");
                 problem = Field<ArithmeticProblem>(form, "_current");
                 Assert(problem.Numbers[0] <= 81 && problem.Numbers.Skip(1).All(n => n >= 1 && n <= 9),
                     "beginner division keeps dividend within 81 and divisors within 9");
-                level.SelectedIndex = 1; // 中级
+                DropdownKeyboardChecks.Confirm(level, 1); // 中级
                 Application.DoEvents();
                 Assert(rangeBox.Enabled, "intermediate multiplication re-enables range selector");
                 problem = Field<ArithmeticProblem>(form, "_current");
                 Assert(problem.Numbers[0] <= 20, "intermediate division dividend within selected range");
-                operation.SelectedIndex = 3; // 乘法
+                DropdownKeyboardChecks.Confirm(operation, 3); // 乘法
                 Application.DoEvents();
                 problem = Field<ArithmeticProblem>(form, "_current");
                 Assert(problem.Numbers.All(n => n >= 1 && n <= 20) && problem.Answer <= 400,
                     "intermediate multiplication factors within selected range");
-                operation.SelectedIndex = 0;
-                level.SelectedIndex = 0;
+                DropdownKeyboardChecks.Confirm(operation, 0);
+                DropdownKeyboardChecks.Confirm(level, 0);
                 Application.DoEvents();
 
                 // Alt+数字 循环切换设置选项，无需鼠标。
@@ -115,14 +115,14 @@ internal static class ArithmeticKeyboardTests
                 Call(form, "ArithmeticForm_KeyDown", form, new KeyEventArgs(Keys.Alt | Keys.D4));
                 Assert(!operandCount.Enabled && operandCount.SelectedIndex == operandBefore,
                     "Alt+4 ignores disabled operand count");
-                level.SelectedIndex = 2;
+                DropdownKeyboardChecks.Confirm(level, 2);
                 Application.DoEvents();
                 Call(form, "ArithmeticForm_KeyDown", form, new KeyEventArgs(Keys.Alt | Keys.D4));
                 Assert(operandCount.SelectedIndex == (operandBefore + 1) % 3, "Alt+4 cycles operand count when advanced");
-                operation.SelectedIndex = 0;
-                level.SelectedIndex = 0;
-                rangeBox.SelectedIndex = 1;
-                operandCount.SelectedIndex = 0;
+                DropdownKeyboardChecks.Confirm(operation, 0);
+                DropdownKeyboardChecks.Confirm(level, 0);
+                DropdownKeyboardChecks.Confirm(rangeBox, 1);
+                DropdownKeyboardChecks.Confirm(operandCount, 0);
                 Application.DoEvents();
 
                 input.Text = "123";
@@ -172,6 +172,13 @@ internal static class ArithmeticKeyboardTests
                     Assert(!args.SuppressKeyPress && Field<int>(form, "_questionNumber") == before,
                         modifiers + "+Space does not submit arithmetic answer");
                 }
+
+                // 共用检查覆盖原生方向键消息、确认、取消、鼠标通知及快捷键。
+                _checks += DropdownKeyboardChecks.Run(form, input,
+                    new[] { operation, level, operandCount, rangeBox },
+                    delegate { DropdownKeyboardChecks.Confirm(operation, 0); DropdownKeyboardChecks.Confirm(level, 2);
+                        DropdownKeyboardChecks.Confirm(operandCount, 0); DropdownKeyboardChecks.Confirm(rangeBox, 1); },
+                    "ArithmeticForm_KeyDown");
 
                 form.Close();
             }

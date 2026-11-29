@@ -5,11 +5,13 @@ using System.IO;
 using System.Speech.Synthesis;
 using System.Text;
 using System.Windows.Forms;
+using PracticeControls;
 
 namespace ScenarioMathPractice
 {
     internal static class Program
     {
+        /// <summary>只检查本地更新事务，不在独立情景练习中联网。</summary>
         [STAThread]
         private static void Main(string[] args)
         {
@@ -18,6 +20,7 @@ namespace ScenarioMathPractice
                 Environment.Exit(ScenarioSelfTest.Run());
                 return;
             }
+            if (!PracticeUpdates.UpdateBootstrap.AllowStart(AppDomain.CurrentDomain.BaseDirectory)) return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new ScenarioForm());
@@ -26,21 +29,18 @@ namespace ScenarioMathPractice
 
     internal static class DefaultBank
     {
-        // 内置默认题库：情景文本|答案算式|类别。数字占位符 {1}{2}{3}{4}。
-        public const string Text =
-            "小明有{1}件颜色不同的上衣和{2}条颜色不同的裤子，他一共有几种不同的穿法？|{1}*{2}|乘\r\n" +
-            "每盒铅笔有{1}支，妈妈买了{2}盒，一共有多少支铅笔？|{1}*{2}|乘\r\n" +
-            "树上有{1}只小鸟，又飞来了{2}只，现在树上有多少只小鸟？|{1}+{2}|加\r\n" +
-            "妈妈买了{1}个苹果，一家人吃了{2}个，还剩多少个苹果？|{1}-{2}|减\r\n" +
-            "把{1}颗糖平均分给{2}个小朋友，每人分到几颗糖？|{1}/{2}|除\r\n" +
-            "妈妈买了{1}个苹果，吃了{2}个，又买了{3}个梨，现在一共有多少个水果？|{1}-{2}+{3}|混合\r\n" +
-            "每盒有{1}支钢笔，每箱有{2}盒，学校买了{3}箱，一共有多少支钢笔？|{1}*{2}*{3}|乘\r\n" +
-            "一支圆珠笔{1}元，小明买了{2}支，付给售货员{3}元，应找回多少元？|{3}-{1}*{2}|混合\r\n" +
-            "{1}名同学去划船，先走了{2}名，剩下的同学每{3}人坐一条船，一共需要几条船？|({1}-{2})/{3}|除\r\n" +
-            "水果店运来{1}箱苹果，每箱{2}千克，卖出{3}千克后又运进{4}千克，现在有多少千克苹果？|{1}*{2}-{3}+{4}|混合\r\n" +
-            "小明有{1}元钱，买了{2}支每支{3}元的铅笔，又买了一本{4}元的笔记本，还剩多少元？|{1}-{2}*{3}-{4}|混合\r\n" +
-            "一栋楼每层住{1}户，共有{2}层；旁边一栋楼每层住{3}户，共有{4}层，两栋楼一共住多少户？|{1}*{2}+{3}*{4}|乘\r\n" +
-            "老师买了{1}盒粉笔，每盒{2}支，用去{3}支后，剩下的平均分给{4}个年级，每个年级分到几支？|({1}*{2}-{3})/{4}|除\r\n";
+        // 编译时将外部题库嵌入程序，避免维护两份默认情景而发生数量或内容漂移。
+        public static readonly string Text = ReadEmbeddedBank();
+
+        /// <summary>外部题库缺失时使用相同的内置资源，运行时无需联网或依赖源码目录。</summary>
+        private static string ReadEmbeddedBank()
+        {
+            using (var stream = typeof(DefaultBank).Assembly.GetManifestResourceStream("PracticeScenarioBank"))
+            {
+                if (stream == null) throw new InvalidOperationException("程序缺少内置情景题库，请重新编译。");
+                using (var reader = new StreamReader(stream, Encoding.UTF8, true)) return reader.ReadToEnd();
+            }
+        }
 
         public const string TemplateHeader =
             "# 情景数学应用题练习 · 题库模板（UTF-8 编码）\r\n" +
@@ -65,8 +65,9 @@ namespace ScenarioMathPractice
             var errors = new List<string>();
             var warnings = new List<string>();
             var items = ScenarioBank.Parse(DefaultBank.Text, errors, warnings);
-            failures += Expect(items.Count == 13, "default bank parses 13 items, got " + items.Count);
+            failures += Expect(items.Count == 100, "default bank parses 100 items, got " + items.Count);
             failures += Expect(warnings.Count == 0 && errors.Count == 0, "default bank parses without warnings");
+            failures += ValidateExpandedBank(items);
 
             var bad = new StringBuilder();
             bad.Append("没有占位符的题目|{1}+{2}\r\n");          // 文本缺少占位符
@@ -168,6 +169,40 @@ namespace ScenarioMathPractice
 
             Console.WriteLine(failures == 0 ? "SCENARIO SELFTEST: PASS" : "SCENARIO SELFTEST: FAIL (" + failures + ")");
             return failures == 0 ? 0 : 1;
+        }
+
+        /// <summary>逐条验证百题库的唯一性、类别分布，以及每个模板在所有范围内均能稳定生成。</summary>
+        private static int ValidateExpandedBank(List<ScenarioItem> items)
+        {
+            int failures = 0;
+            var texts = new HashSet<string>(StringComparer.Ordinal);
+            var counts = new int[6, 3];
+            for (int index = 0; index < items.Count; index++)
+            {
+                ScenarioItem item = items[index];
+                failures += Expect(texts.Add(item.Text), "duplicate scenario: " + item.Text);
+                if (item.OperatorCount < 1 || item.OperatorCount > 3)
+                { failures += Expect(false, "unsupported template difficulty"); continue; }
+                counts[(int)item.Category, item.OperatorCount - 1]++;
+                var engine = new ScenarioEngine(new Random(1000 + index));
+                engine.Load(new[] { item });
+                foreach (int range in new[] { 10, 20, 100 })
+                for (int attempt = 0; attempt < 10; attempt++)
+                {
+                    var level = (ScenarioLevel)(item.OperatorCount - 1);
+                    var problem = engine.Next(item.Category, level, range);
+                    string why;
+                    failures += Expect(ValidateProblem(problem, item.Category, level, range, out why),
+                        "template " + (index + 1) + " range=" + range + " invalid: " + why);
+                }
+            }
+            for (int category = 1; category <= 5; category++)
+            for (int level = 0; level < 3; level++)
+            {
+                int expected = category == 5 ? (level == 0 ? 0 : 10) : (level == 0 ? 8 : 6);
+                failures += Expect(counts[category, level] == expected, "category/difficulty distribution " + category + "/" + level);
+            }
+            return failures;
         }
 
         private static bool ValidateProblem(ScenarioProblem problem, ScenarioCategory filter, ScenarioLevel level, int range, out string why)
@@ -363,15 +398,16 @@ namespace ScenarioMathPractice
         private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
         private readonly ScenarioEngine _engine = new ScenarioEngine(new Random());
         private readonly List<ScenarioItem> _items = new List<ScenarioItem>();
+        private readonly PracticeSettings _settings = new PracticeSettings("scenario");
         private bool _speechOk;
         private ScenarioProblem _current;
         private int _questionNumber;
         private int _correctCount;
         private int _wrongCount;
 
-        private ComboBox _categoryBox;
-        private ComboBox _levelBox;
-        private ComboBox _rangeBox;
+        private ConfirmedComboBox _categoryBox;
+        private ConfirmedComboBox _levelBox;
+        private ConfirmedComboBox _rangeBox;
         private Label _rangeLabel;
         private Label _questionLabel;
         private Label _progressLabel;
@@ -392,8 +428,9 @@ namespace ScenarioMathPractice
             AutoScaleMode = AutoScaleMode.Dpi;
             KeyPreview = true;
             AccessibleName = "情景数学应用题练习";
-            AccessibleDescription = "听读情景应用题，从题目里找出数字关系，输入整数答案，按回车或空格确认。设置选项可用 Alt+1 到 Alt+3 键盘切换。";
+            AccessibleDescription = "听读情景应用题，从题目里找出数字关系，输入整数答案，按回车或空格确认。Tab 定位设置，方向键浏览，Enter 确认并进入答案框；离开或 Esc 取消预选，鼠标点击立即生效。设置选项可用 Alt+1 到 Alt+3 键盘切换。";
             BuildUi();
+            RestoreSettings();
             InitSpeech();
             LoadBank(useStatus: false);
             KeyDown += ScenarioForm_KeyDown;
@@ -414,7 +451,7 @@ namespace ScenarioMathPractice
             _categoryBox = SettingsBox("题目类别", "筛选加、减、乘、除或混合情景题，选择全部时所有题库题目都可能出现。", 110, new[] { "全部", "加法", "减法", "乘法", "除法", "混合" }, 0);
             settings.Controls.Add(_categoryBox);
             settings.Controls.Add(SettingsLabel("级别：", 14));
-            _levelBox = SettingsBox("练习级别", "初级是单步计算；中级是两步计算；高级是三步混合运算。", 110, new[] { "初级", "中级", "高级" }, 0);
+            _levelBox = SettingsBox("练习级别", "初级是单步计算；中级是两步计算；高级是三步计算。", 110, new[] { "初级", "中级", "高级" }, 0);
             settings.Controls.Add(_levelBox);
             settings.Controls.Add(SettingsLabel("范围：", 14));
             _rangeLabel = settings.Controls[settings.Controls.Count - 1] as Label;
@@ -462,8 +499,8 @@ namespace ScenarioMathPractice
             {
                 AutoSize = true,
                 MaximumSize = new Size(880, 0),
-                Text = "初级：单步计算；中级：两步计算；高级：三步混合运算。乘除类题目：初级固定9×9乘法表以内，中级和高级与范围联动。题库文件 情景题库.txt 与程序放在同一目录。设置选项可用键盘切换：Alt+1 类别、Alt+2 级别、Alt+3 范围，每按一次切到下一项，无需鼠标。",
-                AccessibleName = "级别说明。初级单步计算；中级两步计算；高级三步混合运算。乘除类题目初级固定9×9乘法表以内，中级和高级与范围联动。设置选项可用 Alt+1、Alt+2、Alt+3 键盘切换，每按一次切到下一项。",
+                Text = "初级：单步计算；中级：两步计算；高级：三步计算。乘除类题目：初级固定9×9乘法表以内，中级和高级与范围联动。题库文件 情景题库.txt 与程序放在同一目录。Tab 定位设置，方向键浏览，Enter 确认并进入答案框；离开或 Esc 取消预选，鼠标点击立即生效。设置选项也可用键盘切换：Alt+1 类别、Alt+2 级别、Alt+3 范围，每按一次切到下一项，无需鼠标。",
+                AccessibleName = "级别说明。初级单步计算；中级两步计算；高级三步计算。乘除类题目初级固定9×9乘法表以内，中级和高级与范围联动。Tab 定位设置，方向键浏览，Enter 确认并进入答案框；离开或 Esc 取消预选，鼠标点击立即生效。设置选项可用 Alt+1、Alt+2、Alt+3 键盘切换，每按一次切到下一项。",
                 Margin = new Padding(0, 0, 0, 8)
             };
             _historyBox = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Color.White, AccessibleName = "答题记录", AccessibleDescription = "最近的题目、答案和对错记录。", TabStop = true };
@@ -479,9 +516,9 @@ namespace ScenarioMathPractice
             layout.Controls.Add(_historyBox, 0, 8);
             Controls.Add(layout);
 
-            _categoryBox.SelectedIndexChanged += SettingsChanged;
-            _levelBox.SelectedIndexChanged += SettingsChanged;
-            _rangeBox.SelectedIndexChanged += SettingsChanged;
+            _categoryBox.SelectionConfirmed += SettingsChanged;
+            _levelBox.SelectionConfirmed += SettingsChanged;
+            _rangeBox.SelectionConfirmed += SettingsChanged;
             UpdateRangeState();
         }
 
@@ -495,14 +532,14 @@ namespace ScenarioMathPractice
             _rangeLabel.Enabled = !fixedByLevel;
             _rangeBox.AccessibleDescription = fixedByLevel
                 ? "初级乘除类题目固定在9×9乘法表以内。当前不可用。"
-                : "选择十以内、二十以内或一百以内。加减和混合题的计算结果、乘除类题目的因数和被除数都不会超过所选范围；初级乘除类题目固定在9×9乘法表以内。";
+                : "选择十以内、二十以内或一百以内。加减和混合题的计算结果、乘除类题目的因数和被除数都不会超过所选范围；初级乘除类题目固定在9×9乘法表以内。方向键浏览，回车确认，离开或 Esc 取消。";
         }
 
         private static Label SettingsLabel(string text, int left) { return new Label { Text = text, AutoSize = true, Margin = new Padding(left, 7, 2, 0) }; }
-        private static ComboBox SettingsBox(string name, string description, int width, string[] items, int selected)
+        private static ConfirmedComboBox SettingsBox(string name, string description, int width, string[] items, int selected)
         {
-            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width, AccessibleName = name, AccessibleDescription = description };
-            box.Items.AddRange(items); box.SelectedIndex = selected; return box;
+            var box = new ConfirmedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width, AccessibleName = name, AccessibleDescription = description + "方向键浏览，回车确认并进入答案框；离开或按 Esc 取消预选，鼠标点击立即生效。" };
+            box.Items.AddRange(items); box.ConfirmSelection(selected); return box;
         }
 
         private void InitSpeech()
@@ -530,18 +567,40 @@ namespace ScenarioMathPractice
         {
             get
             {
-                int i = _categoryBox == null ? 0 : _categoryBox.SelectedIndex;
+                int i = _categoryBox == null ? 0 : _categoryBox.ConfirmedIndex;
                 return i < 0 || i > 5 ? ScenarioCategory.All : (ScenarioCategory)i;
             }
         }
-        private ScenarioLevel SelectedLevel { get { int i = _levelBox == null ? 0 : _levelBox.SelectedIndex; return i < 0 || i > 2 ? ScenarioLevel.Beginner : (ScenarioLevel)i; } }
-        private int SelectedRange { get { if (_rangeBox == null) return 20; return _rangeBox.SelectedIndex == 0 ? 10 : (_rangeBox.SelectedIndex == 2 ? 100 : 20); } }
+        private ScenarioLevel SelectedLevel { get { int i = _levelBox == null ? 0 : _levelBox.ConfirmedIndex; return i < 0 || i > 2 ? ScenarioLevel.Beginner : (ScenarioLevel)i; } }
+        private int SelectedRange { get { if (_rangeBox == null) return 20; return _rangeBox.ConfirmedIndex == 0 ? 10 : (_rangeBox.ConfirmedIndex == 2 ? 100 : 20); } }
 
-        private void SettingsChanged(object sender, EventArgs e)
+        /// <summary>只应用已确认的设置，重复确认时保留当前答案与进度。</summary>
+        private void SettingsChanged(object sender, SelectionConfirmedEventArgs e)
         {
             if (!IsHandleCreated || _questionLabel == null) return;
+            if (!e.Changed) { _answerBox.Focus(); return; }
             UpdateRangeState();
             _questionNumber = 0; _correctCount = 0; _wrongCount = 0; _historyBox.Clear(); NewProblem(true);
+            SaveSettings();
+        }
+
+        /// <summary>启动先恢复已确认的类别、级别和范围，再按恢复后的设置生成首题。</summary>
+        private void RestoreSettings()
+        {
+            _categoryBox.RestoreSelection((int)_settings.GetEnum("category", ScenarioCategory.All));
+            _levelBox.RestoreSelection((int)_settings.GetEnum("level", ScenarioLevel.Beginner));
+            _rangeBox.RestoreSelection(Array.IndexOf(new[] { 10, 20, 100 }, _settings.GetChoice("range", 20, 10, 20, 100)));
+            UpdateRangeState();
+            SaveSettings();
+        }
+
+        /// <summary>设置确认后立即落盘；三个工具使用不同文件，互不覆盖。</summary>
+        private void SaveSettings()
+        {
+            _settings.Set("category", SelectedCategory);
+            _settings.Set("level", SelectedLevel);
+            _settings.Set("range", SelectedRange);
+            if (!_settings.Save()) UpdateStatus("状态：" + _settings.Error, true);
         }
 
         /// <summary>从 情景题库.txt 加载题库；文件缺失或没有有效题目时回退到内置题库。</summary>
@@ -588,10 +647,14 @@ namespace ScenarioMathPractice
             _current = _engine.Next(SelectedCategory, SelectedLevel, SelectedRange);
             if (_current == null)
             {
+                // 无题可出也要完成确认流程，清除上一题答案并进入输入框。
+                _answerBox.Clear();
+                UpdateProgress();
                 _questionLabel.Text = "（当前类别和级别暂无题目）";
                 _questionLabel.AccessibleName = "当前没有可用题目。请导入题库、更换类别或级别。";
                 UpdateStatus("状态：当前类别和级别暂无题目。请按 Ctrl+I 导入题库，或更换类别和级别。", true);
                 if (speak) Say("当前类别和级别暂无题目。请导入题库，或更换类别和级别。", true);
+                _answerBox.Focus();
                 return;
             }
             _questionNumber++; _answerBox.Text = string.Empty;
@@ -610,8 +673,8 @@ namespace ScenarioMathPractice
 
         private string LevelText()
         {
-            string category = _categoryBox == null || _categoryBox.SelectedItem == null ? "全部" : _categoryBox.SelectedItem.ToString();
-            string level = _levelBox == null || _levelBox.SelectedItem == null ? "初级" : _levelBox.SelectedItem.ToString();
+            string category = _categoryBox == null || _categoryBox.ConfirmedItem == null ? "全部" : _categoryBox.ConfirmedItem.ToString();
+            string level = _levelBox == null || _levelBox.ConfirmedItem == null ? "初级" : _levelBox.ConfirmedItem.ToString();
             string text = category + "；" + level;
             if (SelectedCategory == ScenarioCategory.Multiplication || SelectedCategory == ScenarioCategory.Division)
                 text += "；乘除范围" + (SelectedLevel == ScenarioLevel.Beginner ? "9×9乘法表以内" : SelectedRange + "以内");
@@ -717,18 +780,19 @@ namespace ScenarioMathPractice
         }
 
         /// <summary>用键盘循环切换设置下拉框：每按一次切到下一项，切完自动换一题并播报。</summary>
-        private void CycleBox(ComboBox box, string name)
+        private void CycleBox(ConfirmedComboBox box, string name)
         {
             if (box == null) return;
+            _categoryBox.CancelPreview(); _levelBox.CancelPreview(); _rangeBox.CancelPreview();
             if (!box.Enabled)
             {
                 UpdateStatus("状态：" + name + "选项当前不可用。", false);
                 Say(name + "选项当前不可用。", true);
                 return;
             }
-            int next = box.SelectedIndex < 0 ? 0 : (box.SelectedIndex + 1) % box.Items.Count;
-            box.SelectedIndex = next; // 触发 SettingsChanged，自动重置进度并换一题
-            Say(name + "：" + box.SelectedItem + "。", false);
+            int next = box.ConfirmedIndex < 0 ? 0 : (box.ConfirmedIndex + 1) % box.Items.Count;
+            box.ConfirmSelection(next);
+            Say(name + "：" + box.ConfirmedItem + "。", false);
         }
     }
 }

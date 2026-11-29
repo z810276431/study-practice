@@ -528,6 +528,16 @@ namespace ScenarioMathPractice
                     string speech = ScenarioExpression.FillText(item.Text, numbers);
                     return new ScenarioProblem(display, speech, answer, item.Category, level);
                 }
+                // 多次连除的整除组合较少，随机重试耗尽后用至多 4^4 个小数组合兜底，
+                // 避免模板本身有效却偶发显示“暂无题目”；求值约束仍使用原范围。
+                int[] fallback = FindSmallNumbers(item, generationBase, evaluateMax);
+                if (fallback != null)
+                {
+                    int answer;
+                    ScenarioExpression.TryEvaluate(item.Expression, fallback, evaluateMax, out answer);
+                    string text = ScenarioExpression.FillText(item.Text, fallback);
+                    return new ScenarioProblem(text, text, answer, item.Category, level);
+                }
             }
             return null;
         }
@@ -543,6 +553,27 @@ namespace ScenarioMathPractice
                 case 2: return Math.Max(2, range / 5);
                 default: return Math.Max(2, range / 10);
             }
+        }
+
+        /// <summary>只在随机生成失败时有界枚举小数字；最多四个占位符，不扩大原取值范围。</summary>
+        private static int[] FindSmallNumbers(ScenarioItem item, int generationBase, int evaluateMax)
+        {
+            int bound = Math.Min(4, generationBase);
+            int combinations = 1;
+            for (int i = 0; i < item.PlaceholderCount; i++) combinations *= bound;
+            for (int combination = 0; combination < combinations; combination++)
+            {
+                int remaining = combination;
+                var numbers = new int[item.PlaceholderCount];
+                for (int i = 0; i < numbers.Length; i++)
+                {
+                    numbers[i] = remaining % bound + 1;
+                    remaining /= bound;
+                }
+                int answer;
+                if (ScenarioExpression.TryEvaluate(item.Expression, numbers, evaluateMax, out answer)) return numbers;
+            }
+            return null;
         }
 
         private static bool MatchesCategory(ScenarioItem item, ScenarioCategory filter)
