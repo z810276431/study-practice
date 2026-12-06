@@ -29,7 +29,7 @@ if not exist "%~dp0obj" mkdir "%~dp0obj"
 >"%~dp0obj\VersionInfo.cs" echo [assembly: System.Reflection.AssemblyVersion^("%TOOLKIT_VERSION%.0"^)]
 >>"%~dp0obj\VersionInfo.cs" echo [assembly: System.Reflection.AssemblyFileVersion^("%TOOLKIT_VERSION%.0"^)]
 set SHARED="%~dp0obj\VersionInfo.cs" "%~dp0UpdateCore.cs" "%~dp0UpdateBootstrap.cs"
-set VOICES="%~dp0PracticeSpeech.cs" "%~dp0KokoroSpeech.cs" "%~dp0SpeechSettingsForm.cs"
+set VOICES="%~dp0PracticeSpeech.cs" "%~dp0WindowsRuntimeSpeech.cs" "%~dp0SpeechSettingsForm.cs"
 
 call :compile winexe PinyinPractice.exe PinyinPractice.cs
 if errorlevel 1 exit /b 1
@@ -48,18 +48,14 @@ if errorlevel 1 exit /b 1
 call :compile winexe PracticeUpdater.exe PracticeUpdater.cs
 if errorlevel 1 exit /b 1
 
-echo Building PracticeKokoro.exe...
-"%CSC%" /nologo /langversion:5 /platform:x64 /target:exe /main:KokoroWorker /out:"%~dp0PracticeKokoro.exe" /reference:System.dll /reference:System.Core.dll "%~dp0obj\VersionInfo.cs" "%~dp0KokoroSpeech.cs" "%~dp0KokoroWorker.cs"
-if errorlevel 1 exit /b 1
-
-echo [OK] PracticeToolkit.exe, three practice tools, PracticeUpdater.exe and PracticeKokoro.exe created.
+echo [OK] PracticeToolkit.exe, three practice tools and PracticeUpdater.exe created.
 exit /b 0
 
 :compile_scenario
 set "TARGET=%~1"
 set "OUTPUT=%~2"
 echo Building %OUTPUT%...
-"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %VOICES% "%~dp0PracticeSettings.cs" "%~dp0ConfirmedComboBox.cs" /resource:"%~dp0情景题库.txt",PracticeScenarioBank "%~dp0ScenarioMathEngine.cs" "%~dp0ScenarioMathPractice.cs"
+"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:Microsoft.CSharp.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %VOICES% "%~dp0PracticeSettings.cs" "%~dp0ConfirmedComboBox.cs" /resource:"%~dp0情景题库.txt",PracticeScenarioBank "%~dp0ScenarioMathEngine.cs" "%~dp0ScenarioMathPractice.cs"
 if errorlevel 1 (
   echo [ERROR] Failed to build %OUTPUT%.
   exit /b 1
@@ -70,7 +66,7 @@ exit /b 0
 set "TARGET=%~1"
 set "OUTPUT=%~2"
 echo Building %OUTPUT%...
-"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %VOICES% "%~dp0PracticeSettings.cs" "%~dp0ConfirmedComboBox.cs" "%~dp0ArithmeticEngine.cs" "%~dp0ArithmeticPractice.cs"
+"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:Microsoft.CSharp.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %VOICES% "%~dp0PracticeSettings.cs" "%~dp0ConfirmedComboBox.cs" "%~dp0ArithmeticEngine.cs" "%~dp0ArithmeticPractice.cs"
 if errorlevel 1 (
   echo [ERROR] Failed to build %OUTPUT%.
   exit /b 1
@@ -84,7 +80,7 @@ set "SOURCE=%~3"
 echo Building %OUTPUT%...
 set "EXTRA="
 if "%SOURCE%"=="PracticeToolkit.cs" set EXTRA="%~dp0UpdateClient.cs" "%~dp0UpdatePanel.cs"
-"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:System.Security.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %EXTRA% %VOICES% "%~dp0PracticeSettings.cs" "%~dp0%SOURCE%"
+"%CSC%" /nologo /target:%TARGET% /out:"%~dp0%OUTPUT%" /reference:System.dll /reference:System.Core.dll /reference:System.Runtime.Serialization.dll /reference:Microsoft.CSharp.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:"%SPEECH%" %SHARED% %EXTRA% %VOICES% "%~dp0PracticeSettings.cs" "%~dp0%SOURCE%"
 if errorlevel 1 (
   echo [ERROR] Failed to build %OUTPUT%.
   exit /b 1

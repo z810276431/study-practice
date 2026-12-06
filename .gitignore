@@ -25,6 +25,3 @@ dist/
 /.update/
 /defaults/
 /update.json
-
-# Optional downloaded offline speech models and native runtime
-/voices/

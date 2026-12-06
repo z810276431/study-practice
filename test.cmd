@@ -16,10 +16,6 @@ copy /y "%~dp0*.cs" "%TESTRUN%\" >nul
 if errorlevel 1 exit /b 1
 copy /y "%~dp0package.ps1" "%TESTRUN%\" >nul
 if errorlevel 1 exit /b 1
-copy /y "%~dp0install-kokoro.ps1" "%TESTRUN%\" >nul
-if errorlevel 1 exit /b 1
-copy /y "%~dp0install-kokoro.cmd" "%TESTRUN%\" >nul
-if errorlevel 1 exit /b 1
 copy /y "%~dp0release.ps1" "%TESTRUN%\" >nul
 if errorlevel 1 exit /b 1
 mkdir "%TESTRUN%\obj" "%TESTRUN%\conf"
@@ -81,8 +77,8 @@ if not defined SPEECH (
   exit /b 1
 )
 
-rem 语音测试仅使用隔离配置、虚拟播放动作及 HTTP 回环，不发声、不访问外网。
-"%CSC%" /nologo /langversion:5 /target:exe /main:SpeechTests /out:"%~dp0SpeechTests.exe" /reference:System.dll /reference:System.Core.dll /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:"%SPEECH%" "%~dp0PracticeSettings.cs" "%~dp0PracticeSpeech.cs" "%~dp0KokoroSpeech.cs" "%~dp0SpeechSettingsForm.cs" "%~dp0tests\SpeechTests.cs"
+rem 系统语音测试仅使用隔离配置和虚拟播放动作，不发声、不访问网络。
+"%CSC%" /nologo /langversion:5 /target:exe /main:SpeechTests /out:"%~dp0SpeechTests.exe" /reference:System.dll /reference:System.Core.dll /reference:Microsoft.CSharp.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:"%SPEECH%" "%~dp0PracticeSettings.cs" "%~dp0PracticeSpeech.cs" "%~dp0WindowsRuntimeSpeech.cs" "%~dp0SpeechSettingsForm.cs" "%~dp0tests\SpeechTests.cs"
 if errorlevel 1 exit /b 1
 "%~dp0SpeechTests.exe"
 if errorlevel 1 exit /b 1

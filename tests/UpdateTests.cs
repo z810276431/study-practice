@@ -40,9 +40,7 @@ internal static class UpdateTests
         Assert(UpdateVersion.Parse("v1.10.0") > UpdateVersion.Parse("1.9.9"), "versions compare numerically");
         foreach (string value in new[] { "1.0", "1.0.0.1", "1.0.0-beta", "../1.0.0", "65535.0.0" })
             Throws<InvalidDataException>(delegate { UpdateVersion.Parse(value); }, "reject unsupported version " + value);
-        foreach (string optional in new[] { "PracticeKokoro.exe", "install-kokoro.cmd", "install-kokoro.ps1", "Kokoro-NOTICES.txt" })
-            Assert(UpdatePaths.IsPayload(optional), "explicit offline helper payload allowed " + optional);
-        foreach (string unsupported in new[] { "other.ps1", "voices/kokoro/model/model.onnx", "conf/speech.ini" })
+        foreach (string unsupported in new[] { "other.ps1", "voices/model.onnx", "conf/speech.ini", "PracticeKokoro.exe", "install-kokoro.ps1" })
             Assert(!UpdatePaths.IsPayload(unsupported), "model resources and unrelated scripts stay outside update payload " + unsupported);
         Assert(UpdateBootstrap.Quote("E:\\folder name\\") == "\"E:\\folder name\\\\\"", "Windows argument quoting preserves trailing slash");
         using (var fixture = new Fixture())

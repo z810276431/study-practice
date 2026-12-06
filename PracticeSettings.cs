@@ -72,6 +72,9 @@ namespace PracticeControls
             _values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 
+        /// <summary>仅移除调用方明确废弃的设置，不影响同文件内其他字段。</summary>
+        public bool Remove(string key) { return _values.Remove(key); }
+
         /// <summary>同目录临时文件完成后原子替换，避免中途退出留下半份配置；失败仅返回提示。</summary>
         public bool Save()
         {

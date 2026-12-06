@@ -9,13 +9,10 @@ pinyin.ini：randomOrder（是否随机抽取词语，True/False）。
 缺失或不支持的字段使用默认值；范围仅支持 10、20、100，数量仅支持 3、4、5。
 配置不保存题号、答案或答题记录。个人 ini 文件不纳入 Git，重新编译不会清除已有配置。
 
-speech.ini：启动器与三个练习共用的语音设置，在“语音设置”（Alt+V）中保存时创建。
-- provider：System（离线系统语音，默认）、Volcengine（火山引擎专用 SSE）、Ai（自定义兼容接口）、Kokoro（晓晓，本地离线）。
-- systemVoice：已安装的系统音色名称，留空自动优先选择中文；在线失败也使用此音色。
-- voice：Kokoro 首期仅支持 zf_xiaoxiao（speaker ID 47）；在线模式填写服务接受的音色 ID 或名称。
-- endpoint：完整 HTTPS 地址；火山引擎默认 https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse。
-- model：兼容接口的模型名称，或火山引擎 X-Api-Resource-Id（默认 seed-tts-2.0）。
-- protectedApiKey：由当前 Windows 用户 DPAPI 加密后的 Base64 密文，请在界面填写 API Key，不要手写此字段。
-API Key 不以明文保存；迁移到另一台电脑或另一个 Windows 账号时需重新填写。不要分享个人 speech.ini。
-试听和取消不会保存；保存后当前窗口立即生效，其他已打开窗口重新启动后生效。
-在线模式会发送朗读文本给配置的服务，可能收费；没有密钥或网络时可选系统语音，或已安装资源的 Kokoro 晓晓。Kokoro 不读取接口、模型或密钥字段；资源位于程序目录的 voices/kokoro。
+speech.ini：启动器与三个练习共用的 Windows 离线语音设置，在“Windows 离线语音设置”（Alt+V）中保存时创建。
+- systemVoice：唯一保存的字段；存储完整 Windows 语音令牌 ID，留空表示“自动（优先中文）”，兼容旧版音色短名称。
+- 音色下拉框列出本机全部已安装且可用的 Windows SAPI 桌面和 Speech_OneCore 语音，使用中文标签，桌面版单独标注。
+- 加载和保存时丢弃旧版来源、接口、模型及密钥等其他设置，只保留系统音色选择。
+- Alt+T 试听，Alt+S 停止，Alt+A 保存并应用；试听和取消不会保存。
+- 保存后当前窗口立即生效，之后新打开的其他窗口也使用已保存音色。
+- 实际音色取决于本机；语音不需要下载资源、密钥、网络或注册表修改。没有可用语音时仍可使用界面及键盘练习。

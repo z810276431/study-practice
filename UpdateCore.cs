@@ -1,4 +1,4 @@
-// 更新协议、文件保护与可恢复安装事务。仅依赖 .NET Framework，不在练习窗口中联网。
+﻿// 更新协议、文件保护与可恢复安装事务。仅依赖 .NET Framework，不在练习窗口中联网。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,8 +60,7 @@ namespace PracticeUpdates
         /// <summary>路径、附件名和类型由程序约束，不接受远端声明新的覆盖规则。</summary>
         internal static bool IsPayload(string path)
         {
-            return Array.IndexOf(Required, path) >= 0 || path == "词库模板.txt" || path == "PracticeKokoro.exe" ||
-                path == "install-kokoro.cmd" || path == "install-kokoro.ps1" || path == "Kokoro-NOTICES.txt";
+            return Array.IndexOf(Required, path) >= 0 || path == "词库模板.txt";
         }
 
         /// <summary>附件使用稳定 ASCII 名称，包内仍保留中文文件名。</summary>
@@ -407,7 +406,7 @@ namespace PracticeUpdates
         internal static List<string> Running(string root)
         {
             var result = new List<string>();
-            foreach (string name in new[] { "PracticeToolkit", "PinyinPractice", "ArithmeticPractice", "ScenarioMathPractice", "PracticeKokoro" })
+            foreach (string name in new[] { "PracticeToolkit", "PinyinPractice", "ArithmeticPractice", "ScenarioMathPractice" })
             {
                 string expected = System.IO.Path.Combine(System.IO.Path.GetFullPath(root), name + ".exe");
                 foreach (var process in Process.GetProcessesByName(name))

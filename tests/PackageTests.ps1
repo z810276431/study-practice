@@ -22,12 +22,8 @@ $zip = [IO.Compression.ZipFile]::OpenRead($package.ZipPath)
 try {
     $entries = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
     if ($entries -notcontains 'update.json' -or $entries -notcontains 'PracticeUpdater.exe') { throw 'ZIP missing updater or baseline' }
-    if (@($entries | Where-Object { $_ -like '*.ini' -or $_ -like '*.cs' -or ($_ -like '*.ps1' -and $_ -ne 'install-kokoro.ps1') }).Count -gt 0) { throw 'ZIP contains personal settings or sources' }
-    foreach ($required in @('PracticeKokoro.exe', 'install-kokoro.cmd', 'install-kokoro.ps1', 'Kokoro-NOTICES.txt')) {
-        if ($entries -notcontains $required) { throw "ZIP missing offline speech component: $required" }
-        $checks++
-    }
-    if (@($entries | Where-Object { $_ -like 'voices/*' -or $_ -like '*.onnx' -or $_ -like '*.bin' }).Count -gt 0) { throw 'ZIP must not embed downloaded speech models' }
+    if (@($entries | Where-Object { $_ -like '*.ini' -or $_ -like '*.cs' -or $_ -like '*.ps1' }).Count -gt 0) { throw 'ZIP contains personal settings or sources' }
+    if (@($entries | Where-Object { $_ -match '(?i)kokoro' -or $_ -like 'voices/*' -or $_ -like '*.onnx' -or $_ -like '*.bin' }).Count -gt 0) { throw 'ZIP must contain only Windows built-in speech support' }
     $checks += 4
 }
 finally { $zip.Dispose() }

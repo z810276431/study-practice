@@ -1,99 +1,53 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Diagnostics;
 using System.IO;
-using System.Net;
-using System.Runtime.InteropServices;
-using System.Runtime.Serialization;
-using System.Runtime.Serialization.Json;
-using System.Security.Cryptography;
-using System.Speech.Synthesis;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
 namespace PracticeControls
 {
-    internal enum SpeechProvider { System, Ai, Volcengine, Kokoro }
-
-    /// <summary>整合包和三个练习共用；密钥只以当前 Windows 用户的 DPAPI 密文保存。</summary>
+    /// <summary>只保存本机 Windows 音色；旧版配音设置不再读取，并在迁移时移除。</summary>
     internal sealed class SpeechOptions
     {
-        public const string DefaultEndpoint = "https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse";
-        public const string BearVoice = "zh_male_xionger_uranus_bigtts";
-        public const string RoaringVoice = "ICL_uranus_zh_male_paoxiaoxiaoge_tob";
-        public SpeechProvider Provider = SpeechProvider.System;
-        public string Voice = BearVoice;
         public string SystemVoice = string.Empty;
-        public string Endpoint = DefaultEndpoint;
-        public string Model = "seed-tts-2.0";
-        public string ApiKey = string.Empty;
-
         public SpeechOptions Copy() { return (SpeechOptions)MemberwiseClone(); }
 
         public static SpeechOptions Load()
         {
             var settings = new PracticeSettings("speech");
-            var options = new SpeechOptions
-            {
-                Provider = settings.GetEnum("provider", SpeechProvider.System),
-                Voice = settings.GetString("voice", BearVoice),
-                SystemVoice = settings.GetString("systemVoice", string.Empty),
-                Endpoint = settings.GetString("endpoint", DefaultEndpoint),
-                Model = settings.GetString("model", "seed-tts-2.0")
-            };
-            string encrypted = settings.GetString("protectedApiKey", string.Empty);
-            if (encrypted.Length > 0)
-            {
-                try { options.ApiKey = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(encrypted), null, DataProtectionScope.CurrentUser)); }
-                catch (FormatException) { }
-                catch (CryptographicException) { }
-            }
+            var options = new SpeechOptions { SystemVoice = settings.GetString("systemVoice", string.Empty) };
+            if (options.Validate() != null) options.SystemVoice = string.Empty;
+            if (RemoveObsolete(settings)) settings.Save();
             return options;
+        }
+
+        private static bool RemoveObsolete(PracticeSettings settings)
+        {
+            bool changed = false;
+            foreach (string key in new[] { "provider", "voice", "endpoint", "model", "protectedApiKey", "apiKey" })
+                changed = settings.Remove(key) || changed;
+            return changed;
         }
 
         public string Validate()
         {
-            if (!SingleLine(ApiKey) || !SingleLine(Model) || !SingleLine(Voice) || !SingleLine(SystemVoice) || !SingleLine(Endpoint))
-                return "密钥、接口地址、模型和音色必须是单行内容。";
-            if (Provider == SpeechProvider.System) return null;
-            if (Provider == SpeechProvider.Kokoro)
-                return KokoroVoices.Find(Voice) == null ? "请选择已支持的 Kokoro 离线音色 xiaoxiao。" : null;
-            Uri endpoint;
-            if (!Uri.TryCreate(Endpoint, UriKind.Absolute, out endpoint) ||
-                (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.Scheme == Uri.UriSchemeHttp && endpoint.IsLoopback)) ||
-                endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0)
-                return "请填写完整的 HTTPS 语音接口地址；本机服务也可使用 HTTP。";
-            if (string.IsNullOrWhiteSpace(ApiKey)) return "请填写所选配音服务的 API Key。";
-
-            if (string.IsNullOrWhiteSpace(Model) || string.IsNullOrWhiteSpace(Voice)) return "请填写模型和配音音色。";
+            if (SystemVoice == null) return "请选择 Windows 离线音色。";
+            foreach (char character in SystemVoice)
+                if (char.IsControl(character)) return "系统音色必须是单行内容。";
             return null;
-        }
-
-        private static bool SingleLine(string value)
-        {
-            if (value == null) return false;
-            foreach (char character in value) if (char.IsControl(character)) return false;
-            return true;
         }
 
         public bool Save(out string error)
         {
             error = Validate();
             if (error != null) return false;
-            string encrypted = string.Empty;
-            try
-            {
-                if (ApiKey.Length > 0)
-                    encrypted = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(ApiKey), null, DataProtectionScope.CurrentUser));
-            }
-            catch (CryptographicException) { error = "无法加密保存 API Key，设置尚未保存。"; return false; }
             var settings = new PracticeSettings("speech");
-            settings.Set("provider", Provider);
-            settings.Set("voice", Voice);
+            RemoveObsolete(settings);
             settings.Set("systemVoice", SystemVoice);
-            settings.Set("endpoint", Endpoint);
-            settings.Set("model", Model);
-            settings.Set("protectedApiKey", encrypted);
             if (settings.Save()) return true;
             error = settings.Error;
             return false;
@@ -184,406 +138,277 @@ namespace PracticeControls
         }
     }
 
-    [DataContract]
-    internal sealed class AiSpeechRequest
+    /// <summary>音色 ID 用于精确选择；中文显示名与旧版短名称分别处理。</summary>
+    internal sealed class SystemVoiceChoice
     {
-        [DataMember(Name = "model")] public string Model;
-        [DataMember(Name = "input")] public string Input;
-        [DataMember(Name = "voice")] public string Voice;
-    }
-
-    [DataContract]
-    internal sealed class VolcSpeechRequest
-    {
-        [DataMember(Name = "user")] public VolcSpeechUser User = new VolcSpeechUser();
-        [DataMember(Name = "req_params")] public VolcSpeechParameters Parameters;
-    }
-    [DataContract]
-    internal sealed class VolcSpeechUser
-    {
-        [DataMember(Name = "uid")] public string Id = "practice-toolkit";
-    }
-    [DataContract]
-    internal sealed class VolcSpeechParameters
-    {
-        [DataMember(Name = "text")] public string Text;
-        [DataMember(Name = "speaker")] public string Speaker;
-        [DataMember(Name = "audio_params")] public VolcAudioParameters Audio = new VolcAudioParameters();
-    }
-    [DataContract]
-    internal sealed class VolcAudioParameters
-    {
-        [DataMember(Name = "format")] public string Format = "mp3";
-        [DataMember(Name = "sample_rate")] public int SampleRate = 24000;
-    }
-    [DataContract]
-    internal sealed class VolcSpeechResponse
-    {
-        [DataMember(Name = "code")] public int? Code { get; set; }
-        [DataMember(Name = "data")] public string Data { get; set; }
-    }
-
-    /// <summary>官方火山引擎 SSE 和兼容 audio/speech 的二进制接口；不跟随重定向。</summary>
-    internal static class AiSpeechClient
-    {
-        public const int MaximumAudioBytes = 8 * 1024 * 1024;
-
-        public static byte[] Synthesize(SpeechOptions options, string text, CancellationToken cancellation)
+        public readonly string Id, Name, Language, Gender;
+        public readonly bool IsWindowsRuntime;
+        public SystemVoiceChoice(string id, string name, string language, string gender)
+            : this(id, name, language, gender, false) { }
+        public SystemVoiceChoice(string id, string name, string language, string gender, bool isWindowsRuntime)
+        { Id = id; Name = name; Language = language; Gender = gender; IsWindowsRuntime = isWindowsRuntime; }
+        public bool IsChinese { get { return (Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase); } }
+        public bool Matches(string saved)
         {
-            string error = options.Validate();
-            if (error != null) throw new InvalidOperationException(error);
-            cancellation.ThrowIfCancellationRequested();
-            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-            var request = (HttpWebRequest)WebRequest.Create(options.Endpoint);
-            request.Method = "POST";
-            request.ContentType = "application/json; charset=utf-8";
-            request.Accept = options.Provider == SpeechProvider.Volcengine ? "text/event-stream" : "audio/mpeg, audio/wav, application/octet-stream";
-            if (options.Provider == SpeechProvider.Volcengine)
+            if (string.IsNullOrEmpty(saved)) return false;
+            if (string.Equals(Id, saved, StringComparison.OrdinalIgnoreCase) || string.Equals(Name, saved, StringComparison.OrdinalIgnoreCase)) return true;
+            int separator = (Name ?? "").IndexOf(" - ", StringComparison.Ordinal);
+            return separator > 0 && string.Equals(Name.Substring(0, separator), saved, StringComparison.OrdinalIgnoreCase);
+        }
+        public string DisplayName
+        {
+            get
             {
-                request.Headers["X-Api-Key"] = options.ApiKey;
-                request.Headers["X-Api-Resource-Id"] = options.Model;
-                request.Headers["X-Api-Request-Id"] = Guid.NewGuid().ToString();
+                string name = Name ?? string.Empty;
+                if (name.IndexOf("Huihui", StringComparison.OrdinalIgnoreCase) >= 0) name = "微软慧慧";
+                else if (name.IndexOf("Kangkang", StringComparison.OrdinalIgnoreCase) >= 0) name = "微软康康";
+                else if (name.IndexOf("Yaoyao", StringComparison.OrdinalIgnoreCase) >= 0) name = "微软瑶瑶";
+                else if (name.IndexOf("Zira", StringComparison.OrdinalIgnoreCase) >= 0) name = "微软 Zira";
+                if ((Name ?? "").IndexOf("Desktop", StringComparison.OrdinalIgnoreCase) >= 0) name += "（桌面版）";
+                string language = Language ?? string.Empty;
+                if (language.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)) language = "普通话";
+                else if (language.Equals("en-US", StringComparison.OrdinalIgnoreCase)) language = "美式英语";
+                string gender = Gender ?? string.Empty;
+                if (gender.Equals("Female", StringComparison.OrdinalIgnoreCase)) gender = "女声";
+                else if (gender.Equals("Male", StringComparison.OrdinalIgnoreCase)) gender = "男声";
+                else if (gender.Equals("Neutral", StringComparison.OrdinalIgnoreCase)) gender = "中性";
+                return name + (language.Length > 0 ? "，" + language : "") + (gender.Length > 0 ? "，" + gender : "");
             }
-            else request.Headers[HttpRequestHeader.Authorization] = "Bearer " + options.ApiKey;
-            request.AllowAutoRedirect = false;
-            request.Timeout = 20000;
-            request.ReadWriteTimeout = 20000;
-            byte[] payload;
-            using (var memory = new MemoryStream())
+        }
+        public override string ToString() { return DisplayName; }
+    }
+
+    /// <summary>桌面音色使用 Windows SAPI，系统音色使用其原生接口；不修改系统注册信息。</summary>
+    internal static class WindowsSpeechEngine
+    {
+        internal static void Release(object instance)
+        {
+            if (instance != null && Marshal.IsComObject(instance)) Marshal.FinalReleaseComObject(instance);
+        }
+
+        public static SystemVoiceChoice[] GetVoices()
+        {
+            var result = new List<SystemVoiceChoice>();
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string categoryId in new[] {
+                @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices", @"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Speech\Voices" })
             {
-                if (options.Provider == SpeechProvider.Volcengine)
-                    new DataContractJsonSerializer(typeof(VolcSpeechRequest)).WriteObject(memory, new VolcSpeechRequest
-                    {
-                        Parameters = new VolcSpeechParameters { Text = text, Speaker = options.Voice }
-                    });
-                else new DataContractJsonSerializer(typeof(AiSpeechRequest)).WriteObject(memory,
-                    new AiSpeechRequest { Model = options.Model, Input = text, Voice = options.Voice });
-                payload = memory.ToArray();
-            }
-            request.ContentLength = payload.Length;
-            using (cancellation.Register(request.Abort))
-            {
+                object categoryObject = null, tokensObject = null;
                 try
                 {
-                    using (var output = request.GetRequestStream()) output.Write(payload, 0, payload.Length);
-                    using (var response = (HttpWebResponse)request.GetResponse())
+                    Type type = Type.GetTypeFromProgID("SAPI.SpObjectTokenCategory");
+                    if (type == null) continue;
+                    categoryObject = Activator.CreateInstance(type);
+                    dynamic category = categoryObject;
+                    category.SetId(categoryId, false);
+                    tokensObject = category.EnumerateTokens("", "");
+                    dynamic tokens = tokensObject;
+                    int count = tokens.Count;
+                    for (int i = 0; i < count; i++)
                     {
-                        if ((int)response.StatusCode != 200) throw new InvalidOperationException("配音服务返回 HTTP " + (int)response.StatusCode + "。请检查接口地址。");
-                        if (options.Provider == SpeechProvider.Volcengine) return ReadVolcAudio(response.GetResponseStream(), cancellation);
-                        if (response.ContentLength > MaximumAudioBytes) throw new InvalidOperationException("配音音频过大，请缩短朗读文本。");
-                        using (var input = response.GetResponseStream())
-                        using (var audio = new MemoryStream())
-                        {
-                            var buffer = new byte[8192];
-                            int count;
-                            while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
-                            {
-                                cancellation.ThrowIfCancellationRequested();
-                                if (audio.Length + count > MaximumAudioBytes) throw new InvalidOperationException("配音音频超过大小限制。");
-                                audio.Write(buffer, 0, count);
-                            }
-                            byte[] bytes = audio.ToArray();
-                            AudioExtension(bytes);
-                            return bytes;
-                        }
-                    }
-                }
-                catch (WebException ex)
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    var response = ex.Response as HttpWebResponse;
-                    if (response != null)
-                    {
-                        int status = (int)response.StatusCode;
-                        response.Close();
-                        if (status == 401 || status == 403) throw new InvalidOperationException("配音服务拒绝访问，请检查该服务的 API Key 和音色权限。");
-                        if (status == 429) throw new InvalidOperationException("配音服务额度不足或请求过于频繁，请稍后重试。");
-                        throw new InvalidOperationException("配音服务返回 HTTP " + status + "，请检查模型、音色和服务状态。");
-                    }
-                    throw new InvalidOperationException(ex.Status == WebExceptionStatus.Timeout ? "连接配音服务超时。" : "无法连接配音服务，请检查网络和接口地址。");
-                }
-            }
-        }
-
-        private static byte[] ReadVolcAudio(Stream stream, CancellationToken cancellation)
-        {
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-            using (var audio = new MemoryStream())
-            {
-                bool finished = false;
-                int totalCharacters = 0;
-                var line = new StringBuilder();
-                while (true)
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    int character = reader.Read();
-                    if (character >= 0 && ++totalCharacters > MaximumAudioBytes * 2)
-                        throw new InvalidOperationException("配音响应超过大小限制。");
-                    if (character >= 0 && character != '\n') { line.Append((char)character); continue; }
-                    string value = line.ToString().TrimEnd('\r');
-                    line.Length = 0;
-                    if (value.StartsWith("data:", StringComparison.Ordinal))
-                    {
-                        VolcSpeechResponse message;
+                        object tokenObject = null;
                         try
                         {
-                            using (var json = new MemoryStream(Encoding.UTF8.GetBytes(value.Substring(5).Trim())))
-                                message = (VolcSpeechResponse)new DataContractJsonSerializer(typeof(VolcSpeechResponse)).ReadObject(json);
+                            tokenObject = tokens.Item(i);
+                            dynamic token = tokenObject;
+                            string id = token.Id;
+                            if (!ids.Add(id)) continue;
+                            string name = Attribute(tokenObject, "Name");
+                            if (name.Length == 0) name = token.GetDescription(0);
+                            int languageCode;
+                            string language = Attribute(tokenObject, "Language").Split(';')[0];
+                            if (int.TryParse(language, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out languageCode))
+                                try { language = CultureInfo.GetCultureInfo(languageCode).Name; } catch (CultureNotFoundException) { }
+                            result.Add(new SystemVoiceChoice(id, name, language, Attribute(tokenObject, "Gender")));
                         }
-                        catch (SerializationException) { throw new InvalidOperationException("火山引擎返回了无法识别的配音响应。"); }
-                        if (message == null || !message.Code.HasValue) throw new InvalidOperationException("火山引擎响应缺少状态码。");
-                        if (message.Code.Value != 0 && message.Code.Value != 20000000)
-                            throw new InvalidOperationException("火山引擎配音错误 " + message.Code.Value + "，请检查额度、资源 ID 和音色权限。");
-                        if (!string.IsNullOrEmpty(message.Data))
-                        {
-                            byte[] chunk;
-                            try { chunk = Convert.FromBase64String(message.Data); }
-                            catch (FormatException) { throw new InvalidOperationException("火山引擎音频编码无效。"); }
-                            if (audio.Length + chunk.Length > MaximumAudioBytes) throw new InvalidOperationException("配音音频超过大小限制。");
-                            audio.Write(chunk, 0, chunk.Length);
-                        }
-                        if (message.Code.Value == 20000000) { finished = true; break; }
+                        catch (COMException) { }
+                        finally { Release(tokenObject); }
                     }
-                    if (character < 0) break;
                 }
-                if (!finished) throw new InvalidOperationException("配音连接提前结束，未收到完整音频。");
-                byte[] bytes = audio.ToArray();
-                AudioExtension(bytes);
-                return bytes;
+                catch (COMException) { }
+                catch (System.Security.SecurityException) { }
+                finally { Release(tokensObject); Release(categoryObject); }
             }
-        }
-
-        public static string AudioExtension(byte[] bytes)
-        {
-            if (bytes != null && bytes.Length >= 12 && Encoding.ASCII.GetString(bytes, 0, 4) == "RIFF" && Encoding.ASCII.GetString(bytes, 8, 4) == "WAVE") return ".wav";
-            if (bytes != null && bytes.Length >= 4 && ((bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') ||
-                (bytes[0] == 255 && (bytes[1] & 224) == 224 && (bytes[1] & 6) != 0))) return ".mp3";
-            throw new InvalidOperationException("配音接口未返回 MP3 或 WAV 音频，请检查接口是否兼容。 ");
-        }
-
-        /// <summary>长情景题按标点分为短段，控制请求大小，取消时不必等待整题生成。</summary>
-        public static IEnumerable<string> SplitText(string text)
-        {
-            int start = 0;
-            while (start < text.Length)
+            // OneCore 注册信息可能把不同名称映射到同一桌面音色；必须通过原生接口读取和合成。
+            foreach (var voice in WindowsRuntimeSpeech.GetVoices())
+                if (ids.Add(voice.Id)) result.Add(voice);
+            result.Sort(delegate(SystemVoiceChoice a, SystemVoiceChoice b)
             {
-                int end = Math.Min(start + 40, text.Length);
-                if (end < text.Length)
+                int language = b.IsChinese.CompareTo(a.IsChinese);
+                if (language != 0) return language;
+                int name = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                return name != 0 ? name : string.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase);
+            });
+            return result.ToArray();
+        }
+
+        private static string Attribute(object token, string name)
+        {
+            try { return Convert.ToString(((dynamic)token).GetAttribute(name), CultureInfo.InvariantCulture); }
+            catch (COMException) { return string.Empty; }
+        }
+
+        public static SystemVoiceChoice ChooseVoice(SystemVoiceChoice[] voices, string saved)
+        {
+            if (voices == null || voices.Length == 0) return null;
+            foreach (var voice in voices) if (voice.Matches(saved)) return voice;
+            foreach (var voice in voices) if (voice.IsChinese) return voice;
+            return voices[0];
+        }
+
+        internal static object CreateVoice(SystemVoiceChoice selected)
+        {
+            object voiceObject = null, tokenObject = null;
+            try
+            {
+                voiceObject = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice", true));
+                tokenObject = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpObjectToken", true));
+                dynamic token = tokenObject;
+                token.SetId(selected.Id, "", false);
+                dynamic voice = voiceObject;
+                voice.Voice = token;
+                voice.Rate = 0;
+                voice.Volume = 100;
+                return voiceObject;
+            }
+            catch { Release(voiceObject); throw; }
+            finally { Release(tokenObject); }
+        }
+
+        public static void Speak(SystemVoiceChoice selected, string text, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (selected == null) return;
+            if (selected.IsWindowsRuntime)
+            {
+                WindowsWavePlayer.Play(WindowsRuntimeSpeech.Synthesize(text, selected.Id, cancellation), cancellation);
+                return;
+            }
+            object voiceObject = null;
+            bool completed = false;
+            try
+            {
+                voiceObject = CreateVoice(selected);
+                dynamic voice = voiceObject;
+                cancellation.ThrowIfCancellationRequested();
+                voice.Speak(text, 17); // 异步、按纯文本解释，数学符号不作为 XML。
+                while (!(bool)voice.WaitUntilDone(50)) cancellation.ThrowIfCancellationRequested();
+                completed = true;
+                cancellation.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                if (voiceObject != null)
                 {
-                    int split = end;
-                    for (int i = end - 1; i >= start + 12; i--)
-                        if ("。！？；，、.!?;,\n".IndexOf(text[i]) >= 0) { split = i + 1; break; }
-                    end = split;
-                    if (char.IsHighSurrogate(text[end - 1])) end--;
+                    if (!completed) try { ((dynamic)voiceObject).Speak("", 3); ((dynamic)voiceObject).WaitUntilDone(2000); } catch (COMException) { }
+                    Release(voiceObject);
                 }
-                yield return text.Substring(start, end - start);
-                start = end;
             }
         }
     }
 
-    /// <summary>使用 Windows 自带 MCI 播放云端音频；取消或退出时关闭设备并删除临时文件。</summary>
-    internal static class SpeechAudioPlayer
+    /// <summary>播放 Windows 原生接口生成的 WAV；每次播放独立命名，停止后关闭并清理。</summary>
+    internal static class WindowsWavePlayer
     {
-        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
-        private static extern int mciSendString(string command, StringBuilder result, int resultLength, IntPtr window);
+        [DllImport("winmm.dll", EntryPoint = "mciSendStringW", CharSet = CharSet.Unicode)]
+        private static extern int Send(string command, StringBuilder result, int length, IntPtr callback);
 
-        public static void Play(byte[] bytes, CancellationToken cancellation)
+        private static void Check(string command)
+        {
+            if (Send(command, null, 0, IntPtr.Zero) != 0) throw new InvalidOperationException("Windows 语音音频无法播放。");
+        }
+
+        public static void Play(byte[] audio, CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
-            string extension = AiSpeechClient.AudioExtension(bytes);
-            string path = Path.Combine(Path.GetTempPath(), "practice-speech-" + Guid.NewGuid().ToString("N") + extension);
-            string alias = "practice" + Guid.NewGuid().ToString("N");
+            if (audio == null || audio.Length < 44 || audio.Length > 8 * 1024 * 1024 ||
+                Encoding.ASCII.GetString(audio, 0, 4) != "RIFF" || Encoding.ASCII.GetString(audio, 8, 4) != "WAVE")
+                throw new InvalidOperationException("Windows 未生成有效的语音音频。");
+            string name = "PracticeSpeech-" + Guid.NewGuid().ToString("N");
+            string path = Path.Combine(Path.GetTempPath(), name + ".wav");
+            bool created = false, opened = false;
             try
             {
-                File.WriteAllBytes(path, bytes);
-                Send("open \"" + path + "\" type " + (extension == ".wav" ? "waveaudio" : "mpegvideo") + " alias " + alias);
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    file.Write(audio, 0, audio.Length);
+                }
                 cancellation.ThrowIfCancellationRequested();
-                Send("play " + alias);
-                var watch = System.Diagnostics.Stopwatch.StartNew();
+                Check("open \"" + path + "\" type waveaudio alias " + name);
+                opened = true;
+                Check("set " + name + " time format milliseconds");
+                var length = new StringBuilder(32);
+                if (Send("status " + name + " length", length, length.Capacity, IntPtr.Zero) != 0)
+                    throw new InvalidOperationException("无法读取 Windows 语音时长。");
+                long duration;
+                if (!long.TryParse(length.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out duration) || duration < 0)
+                    throw new InvalidOperationException("Windows 语音时长无效。");
+                cancellation.ThrowIfCancellationRequested();
+                Check("play " + name);
+                var timer = Stopwatch.StartNew();
                 while (true)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    var mode = new StringBuilder(64);
-                    if (mciSendString("status " + alias + " mode", mode, mode.Capacity, IntPtr.Zero) != 0)
-                        throw new InvalidOperationException("无法读取音频播放状态。");
-                    if (mode.ToString().Trim().Equals("stopped", StringComparison.OrdinalIgnoreCase)) break;
-                    if (watch.Elapsed.TotalMinutes > 2) throw new InvalidOperationException("音频播放超时。");
-                    cancellation.WaitHandle.WaitOne(25);
+                    var mode = new StringBuilder(32);
+                    if (Send("status " + name + " mode", mode, mode.Capacity, IntPtr.Zero) != 0)
+                        throw new InvalidOperationException("无法读取 Windows 语音播放状态。");
+                    if (mode.ToString() == "stopped") break;
+                    if (timer.ElapsedMilliseconds > Math.Max(5000L, duration + 5000L))
+                        throw new InvalidOperationException("Windows 语音播放超时。");
+                    if (cancellation.WaitHandle.WaitOne(25)) cancellation.ThrowIfCancellationRequested();
                 }
             }
             finally
             {
-                mciSendString("close " + alias, null, 0, IntPtr.Zero);
-                try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                if (opened)
+                {
+                    Send("stop " + name, null, 0, IntPtr.Zero);
+                    Send("close " + name, null, 0, IntPtr.Zero);
+                }
+                if (created) try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
-        }
-
-        private static void Send(string command)
-        {
-            if (mciSendString(command, null, 0, IntPtr.Zero) != 0) throw new InvalidOperationException("无法播放配音音频，请检查音频设备和系统媒体组件。");
         }
     }
 
-    /// <summary>共用的系统语音和 AI 配音入口；网络与播放均不阻塞界面线程。</summary>
+    /// <summary>整合包及练习共用 Windows 离线音色和可取消的顺序播放队列。</summary>
     internal sealed class PracticeSpeech : IDisposable
     {
         private readonly Control _owner;
         private readonly Action<string> _status;
         private readonly SpeechPlaybackQueue _queue;
-        private readonly KokoroSpeechClient _kokoro;
-        private volatile SpeechSynthesizer _system;
-        private readonly Dictionary<string, bool> _voices = new Dictionary<string, bool>(StringComparer.Ordinal);
-        private string _defaultVoice = string.Empty;
+        private readonly SystemVoiceChoice[] _voices;
         private volatile bool _disposed;
         public SpeechOptions Options { get; private set; }
-        public string[] SystemVoices { get { var names = new List<string>(_voices.Keys); return names.ToArray(); } }
-        public bool Available { get { return _system != null || Options.Provider != SpeechProvider.System; } }
+        public SystemVoiceChoice[] SystemVoices { get { return (SystemVoiceChoice[])_voices.Clone(); } }
+        public bool Available { get { return _voices.Length > 0; } }
         public bool HasChineseVoice
         {
-            get
-            {
-                if (Options.Provider != SpeechProvider.System) return true;
-                bool chinese;
-                string voice = _voices.ContainsKey(Options.SystemVoice) ? Options.SystemVoice : _defaultVoice;
-                return _voices.TryGetValue(voice, out chinese) && chinese;
-            }
+            get { var voice = WindowsSpeechEngine.ChooseVoice(_voices, Options.SystemVoice); return voice != null && voice.IsChinese; }
         }
 
         public PracticeSpeech(Control owner, Action<string> status)
         {
             _owner = owner; _status = status; Options = SpeechOptions.Load();
-            _kokoro = new KokoroSpeechClient(AppDomain.CurrentDomain.BaseDirectory);
-            try
-            {
-                _system = new SpeechSynthesizer();
-                _system.SetOutputToDefaultAudioDevice();
-                _system.Rate = 0; _system.Volume = 100;
-                bool chineseDefault = false;
-                foreach (var installed in _system.GetInstalledVoices())
-                {
-                    if (installed == null || !installed.Enabled || installed.VoiceInfo == null) continue;
-                    var info = installed.VoiceInfo;
-                    bool chinese = info.Culture != null && info.Culture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-                    _voices[info.Name] = chinese;
-                    if (_defaultVoice.Length == 0 || (!chineseDefault && chinese)) { _defaultVoice = info.Name; chineseDefault = chinese; }
-                }
-                if (_voices.Count == 0) { _system.Dispose(); _system = null; }
-            }
-            catch { if (_system != null) { try { _system.Dispose(); } catch { } _system = null; } }
-            _queue = new SpeechPlaybackQueue(delegate { Report("语音播放失败，请检查音频设备和语音设置。"); },
-                delegate { _kokoro.Dispose(); if (_system != null) { try { _system.Dispose(); } catch { } } });
+            try { _voices = WindowsSpeechEngine.GetVoices(); }
+            catch { _voices = new SystemVoiceChoice[0]; }
+            _queue = new SpeechPlaybackQueue(delegate { Report("系统语音播放失败，请检查音频设备和所选音色，仍可继续键盘练习。"); }, null);
         }
-
         public void Reload() { Apply(SpeechOptions.Load()); }
         public void Apply(SpeechOptions options) { _queue.Stop(); Options = options.Copy(); }
         public void Stop() { _queue.Stop(); }
-
         public void Say(string text, bool flush)
         {
             if (_disposed || string.IsNullOrEmpty(text)) return;
-            SpeechOptions options = Options.Copy();
-            _queue.Enqueue(delegate(CancellationToken cancellation) { Play(options, text, cancellation); }, flush);
+            var voice = WindowsSpeechEngine.ChooseVoice(_voices, Options.SystemVoice);
+            _queue.Enqueue(delegate(CancellationToken token) { WindowsSpeechEngine.Speak(voice, text, token); }, flush);
         }
-
-        private void Play(SpeechOptions options, string text, CancellationToken cancellation)
-        {
-            if (options.Provider != SpeechProvider.System)
-            {
-                int playedCharacters = 0;
-                try
-                {
-                    foreach (string part in AiSpeechClient.SplitText(text))
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        byte[] bytes = options.Provider == SpeechProvider.Kokoro
-                            ? _kokoro.Synthesize(part, options.Voice, cancellation)
-                            : AiSpeechClient.Synthesize(options, part, cancellation);
-                        SpeechAudioPlayer.Play(bytes, cancellation);
-                        playedCharacters += part.Length;
-                    }
-                    return;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    string reason = ex is InvalidOperationException ? ex.Message : "生成或播放音频失败。";
-                    Report((options.Provider == SpeechProvider.Kokoro ? "Kokoro 离线语音失败：" : "AI 配音失败：") + reason + (_system != null ? "本次改用系统语音。" : "未检测到可用系统语音，仍可继续练习。"));
-                    // 已经播完的段落不再重读；失败的当前段和后文由系统接续。
-                    text = text.Substring(playedCharacters);
-                }
-            }
-            PlaySystem(options, text, cancellation);
-        }
-
-        private void PlaySystem(SpeechOptions options, string text, CancellationToken cancellation)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var synth = _system;
-            if (synth == null) return;
-            string voice = _voices.ContainsKey(options.SystemVoice) ? options.SystemVoice : _defaultVoice;
-            synth.SelectVoice(voice);
-            using (var completed = new ManualResetEvent(false))
-            {
-                Exception failure = null;
-                var prompt = new Prompt(text);
-                bool reset = false;
-                EventHandler<SpeakCompletedEventArgs> handler = delegate(object sender, SpeakCompletedEventArgs e)
-                {
-                    if (!object.ReferenceEquals(e.Prompt, prompt)) return;
-                    failure = e.Error;
-                    try { completed.Set(); } catch (ObjectDisposedException) { }
-                };
-                synth.SpeakCompleted += handler;
-                try
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    synth.SpeakAsync(prompt);
-                    if (WaitHandle.WaitAny(new WaitHandle[] { completed, cancellation.WaitHandle }) == 1)
-                    {
-                        synth.SpeakAsyncCancelAll();
-                        reset = !completed.WaitOne(2000);
-                    }
-                    cancellation.ThrowIfCancellationRequested();
-                    if (failure != null) throw new InvalidOperationException("系统语音播放失败。");
-                }
-                finally
-                {
-                    synth.SpeakCompleted -= handler;
-                    if (reset) ResetSystem(synth);
-                }
-            }
-        }
-
-        private void ResetSystem(SpeechSynthesizer previous)
-        {
-            // 取消超时的实例先退役，队列继续之前重新创建，避免旧朗读占用新任务。
-            try { previous.Dispose(); } catch { }
-            if (_disposed) { _system = null; return; }
-            SpeechSynthesizer replacement = null;
-            try
-            {
-                replacement = new SpeechSynthesizer();
-                replacement.SetOutputToDefaultAudioDevice();
-                replacement.Rate = 0; replacement.Volume = 100;
-                _system = replacement;
-            }
-            catch
-            {
-                if (replacement != null) { try { replacement.Dispose(); } catch { } }
-                _system = null;
-                Report("系统语音未能恢复，请检查音频设备后重新启动程序，仍可继续键盘练习。");
-            }
-        }
-
         private void Report(string message)
         {
             if (_disposed || _status == null || _owner == null || !_owner.IsHandleCreated || _owner.IsDisposed) return;
             try { _owner.BeginInvoke(new Action(delegate { if (!_disposed && !_owner.IsDisposed) _status(message); })); }
             catch (InvalidOperationException) { }
         }
-
         public void Dispose() { if (_disposed) return; _disposed = true; _queue.Dispose(); }
     }
 }

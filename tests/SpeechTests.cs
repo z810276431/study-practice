@@ -1,14 +1,8 @@
-// 共用语音回归：仅隔离目录、虚拟播放动作及本机 HTTP，不发声、不访问外网、不输出密钥。
+﻿// Windows 离线语音回归：仅隔离目录、虚拟队列动作和未显示的设置窗口，不发声、不联网。
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
-using System.Runtime.Serialization;
-using System.Runtime.Serialization.Json;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -18,7 +12,8 @@ internal static class SpeechTests
 {
     private const int Timeout = 5000;
     private static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
-    private static readonly List<string> Secrets = new List<string>();
+    private static readonly string SettingsPath = Path.Combine(Root, "conf", "speech.ini");
+    private static readonly string[] ObsoleteKeys = { "provider", "voice", "endpoint", "model", "protectedApiKey", "ApiKey" };
     private static int _checks;
 
     [STAThread]
@@ -27,285 +22,403 @@ internal static class SpeechTests
         string previousDirectory = Environment.CurrentDirectory;
         try
         {
-            if (!new DirectoryInfo(Root).Name.StartsWith("test-run-", StringComparison.Ordinal))
-                throw new InvalidOperationException("Run speech tests through test.cmd in an isolated test-run-* directory.");
-            // HTTP 测试只允许回环地址；意外使用默认 HTTPS 接口会直接失败，不会联网。
-            var network = new LocalOnlyRequests();
-            Assert(WebRequest.RegisterPrefix("http://", network) && WebRequest.RegisterPrefix("https://", network),
-                "network guard registered");
+            var directory = new DirectoryInfo(Root);
+            if (!directory.Name.StartsWith("test-run-", StringComparison.Ordinal) || directory.Parent == null
+                || !string.Equals(directory.Parent.Name, "obj", StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(Path.Combine(Root, "test.cmd")))
+                throw new InvalidOperationException("Run speech tests through test.cmd in an isolated obj/test-run-* directory.");
             Environment.CurrentDirectory = Path.GetTempPath();
             Application.SetCompatibleTextRenderingDefault(false);
-            Options(network); SettingsDialog(); Kokoro();
-            TextAndAudio();
-            QueueFifo(); QueueFlush(); QueueStop(); QueueDispose(); QueueErrors();
-            ClientRequests(); ClientErrors(); OfficialClient();
-            ClientCancellation(SpeechProvider.Ai); ClientCancellation(SpeechProvider.Volcengine);
-            Assert(network.Rejected == 0, "no external network was attempted");
-            Console.WriteLine("SPEECH TESTS: PASS (" + _checks + " checks; loopback only, no playback)");
+            Options(); VoiceChoices(); WaveValidation(); SettingsDialog();
+            QueueFifo(); QueueFlush(); QueueStop(); QueueDispose(); QueueConcurrentStopDispose(); QueueErrors();
+            Console.WriteLine("SPEECH TESTS: PASS (" + _checks + " checks; Windows offline only, no playback or network)");
             return 0;
         }
         catch (Exception ex)
         {
-            string message = ex.ToString();
-            foreach (string secret in Secrets) message = message.Replace(secret, "[redacted]");
-            Console.Error.WriteLine("SPEECH TESTS: FAIL\n" + message);
+            Console.Error.WriteLine("SPEECH TESTS: FAIL\n" + ex);
             return 1;
         }
         finally { Environment.CurrentDirectory = previousDirectory; }
     }
 
-    /// <summary>首次离线、DPAPI 往返、逐字段恢复及损坏密文；仅操作已验证的测试程序目录。</summary>
-    private static void Options(LocalOnlyRequests network)
+    /// <summary>仅操作已验证的测试目录：默认值、单字段保存、旧配置清理和未知键保留。</summary>
+    private static void Options()
     {
-        string path = Path.Combine(Root, "conf", "speech.ini");
-        if (File.Exists(path)) File.Delete(path);
+        if (File.Exists(SettingsPath)) File.Delete(SettingsPath);
         var defaults = SpeechOptions.Load();
-        Assert(defaults.Provider == SpeechProvider.System && string.IsNullOrEmpty(defaults.ApiKey), "missing speech.ini defaults to offline system speech without a key");
-        Assert(defaults.Validate() == null && network.Rejected == 0 && !File.Exists(path), "loading missing settings neither connects nor writes configuration");
+        Assert(defaults.SystemVoice == string.Empty && defaults.Validate() == null, "missing settings default to automatic Windows speech");
+        Assert(!File.Exists(SettingsPath), "loading missing settings does not create speech.ini");
+        var fields = typeof(SpeechOptions).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+        Assert(fields.Length == 1 && fields[0].Name == "SystemVoice" && fields[0].FieldType == typeof(string), "offline options expose only the saved system voice");
 
-        var options = ValidOptions("https://speech.example.invalid/custom/audio/speech");
-        options.Model = "custom-model-测试"; options.Voice = "自定义音色"; options.SystemVoice = "Test installed voice";
+        string id = @"HKEY_LOCAL_MACHINE\SOFTWARE\SpeechTests\Voices\中文音色";
+        var options = new SpeechOptions { SystemVoice = id };
         string error;
-        Assert(options.Save(out error) && error == null, "valid custom settings save");
-        string saved = File.ReadAllText(path, Encoding.UTF8);
-        Assert(!saved.Contains(options.ApiKey) && !saved.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes(options.ApiKey))), "saved settings contain neither plaintext nor merely base64-encoded key");
+        Assert(options.Save(out error) && error == null, "valid installed voice ID saves");
+        Assert(SpeechOptions.Load().SystemVoice == id, "installed voice ID restores independently of working directory");
+        var copy = options.Copy();
+        Assert(!object.ReferenceEquals(copy, options) && copy.SystemVoice == id, "copy preserves the selected voice in a separate options object");
+        copy.SystemVoice = "different-installed-voice";
+        Assert(options.SystemVoice == id, "changing a draft does not mutate live options");
         var settings = new PracticeSettings("speech");
-        string protectedKey = settings.GetString("protectedApiKey", string.Empty);
-        Assert(protectedKey.Length > 0, "saved key has protected payload");
-        byte[] clear = ProtectedData.Unprotect(Convert.FromBase64String(protectedKey), null, DataProtectionScope.CurrentUser);
-        Assert(Encoding.UTF8.GetString(clear) == options.ApiKey, "saved key is current-user DPAPI ciphertext");
-        Array.Clear(clear, 0, clear.Length);
-        var loaded = SpeechOptions.Load();
-        Assert(loaded.Provider == SpeechProvider.Ai && loaded.Endpoint == options.Endpoint && loaded.Model == options.Model
-            && loaded.Voice == options.Voice && loaded.SystemVoice == options.SystemVoice && loaded.ApiKey == options.ApiKey,
-            "all custom fields and secret restore independently of working directory");
-        var copy = loaded.Copy(); copy.Voice = "different"; copy.ApiKey = string.Empty;
-        Assert(loaded.Voice == options.Voice && loaded.ApiKey == options.ApiKey, "copy is independent from live options");
+        Assert(settings.GetString("systemVoice", null) == id, "saved configuration records systemVoice");
+        AssertObsoleteKeysRemoved();
 
-        foreach (string endpoint in new[] { "", "/relative", "https://", "ftp://example.invalid/speech", "http://example.invalid/speech",
-            "https://user:password@example.invalid/speech", "https://example.invalid/speech#fragment" })
+        foreach (bool mixedCase in new[] { false, true })
         {
-            var invalid = options.Copy(); invalid.Endpoint = endpoint;
-            Assert(invalid.Validate() != null, "invalid scheme, URI, userinfo or fragment rejected");
-            Assert(!invalid.Save(out error) && error != null && File.ReadAllText(path, Encoding.UTF8) == saved, "invalid endpoint cannot overwrite saved configuration");
-        }
-        foreach (string key in new[] { "", "  ", null, "bad\rkey", "bad\nkey", "bad\r\nInjected: value", "bad\0key" })
-        {
-            var invalid = options.Copy(); invalid.ApiKey = key;
-            Assert(invalid.Validate() != null && !invalid.Save(out error), "empty or header-injection key rejected before save");
-        }
-        var invalidField = options.Copy(); invalidField.Model = "bad\nmodel";
-        Assert(invalidField.Validate() != null, "multiline model rejected");
-        invalidField = options.Copy(); invalidField.Voice = "bad\rvoice";
-        Assert(invalidField.Validate() != null, "multiline voice rejected");
-        invalidField = options.Copy(); invalidField.SystemVoice = "bad\nvoice";
-        Assert(invalidField.Validate() != null, "multiline system voice rejected");
-        invalidField = options.Copy(); invalidField.Model = " ";
-        Assert(invalidField.Validate() != null, "empty model rejected");
-        invalidField = options.Copy(); invalidField.Voice = " ";
-        Assert(invalidField.Validate() != null, "empty voice rejected");
-        foreach (SpeechProvider provider in new[] { SpeechProvider.System, SpeechProvider.Ai, SpeechProvider.Volcengine })
-        foreach (string field in new[] { "ApiKey", "Endpoint", "Model", "Voice", "SystemVoice" })
-        {
-            invalidField = options.Copy(); invalidField.Provider = provider;
-            typeof(SpeechOptions).GetField(field).SetValue(invalidField, "bad\tvalue");
-            Assert(invalidField.Validate() != null && !invalidField.Save(out error), "control characters rejected in every stored field even while offline");
+            WriteLegacySettings(id, mixedCase);
+            var loaded = SpeechOptions.Load();
+            Assert(loaded.SystemVoice == id, "loading legacy settings retains the Windows voice selection");
+            AssertObsoleteKeysRemoved();
+            AssertUnknownSettingsPreserved();
+            byte[] migrated = File.ReadAllBytes(SettingsPath);
+            Assert(SpeechOptions.Load().SystemVoice == id && Equal(migrated, File.ReadAllBytes(SettingsPath)), "loading an already migrated file preserves its content");
+
+            WriteLegacySettings("old-installed-voice", mixedCase);
+            Assert(options.Save(out error) && error == null, "saving directly also migrates an existing legacy file");
+            Assert(new PracticeSettings("speech").GetString("systemVoice", null) == id, "save replaces the selected Windows voice");
+            AssertObsoleteKeysRemoved();
+            AssertUnknownSettingsPreserved();
         }
 
-        foreach (string damaged in new[] { "not base64@@", Convert.ToBase64String(new byte[] { 1, 2, 3, 4 }), string.Empty })
+        byte[] saved = File.ReadAllBytes(SettingsPath);
+        for (int value = 0; value <= 0x9f; value++)
         {
-            settings.Set("protectedApiKey", damaged);
-            Assert(settings.Save(), "corrupted-key fixture saved");
-            loaded = SpeechOptions.Load();
-            Assert(loaded.ApiKey == string.Empty && loaded.Provider == SpeechProvider.Ai && loaded.Model == options.Model && loaded.Voice == options.Voice,
-                "corrupt or absent protected key does not crash or erase other fields");
-            Assert(loaded.Validate() != null, "corrupt AI key requires correction instead of a network request");
+            char character = (char)value;
+            if (!char.IsControl(character)) continue;
+            var invalid = new SpeechOptions { SystemVoice = "installed" + character + "voice" };
+            Assert(invalid.Validate() != null, "control characters in a voice ID are invalid");
+            Assert(!invalid.Save(out error) && !string.IsNullOrEmpty(error), "invalid voice ID cannot save");
+            Assert(Equal(saved, File.ReadAllBytes(SettingsPath)), "invalid save leaves the existing configuration unchanged");
         }
-        settings.Set("provider", "999"); Assert(settings.Save(), "invalid-provider fixture saved");
-        Assert(SpeechOptions.Load().Provider == SpeechProvider.System, "invalid provider falls back offline");
-        Assert(network.Rejected == 0, "configuration validation and DPAPI loading make no network requests");
-        File.Delete(path);
+        Assert(new SpeechOptions().Save(out error) && error == null, "automatic voice selection saves without an installed voice requirement");
+        Assert(SpeechOptions.Load().SystemVoice == string.Empty, "automatic selection restores as an empty ID");
+        AssertUnknownSettingsPreserved();
+        AssertObsoleteKeysRemoved();
+        File.Delete(SettingsPath);
+        Assert(!new SpeechOptions { SystemVoice = "bad\nvoice" }.Save(out error) && !File.Exists(SettingsPath), "invalid save cannot create a missing configuration");
+        Assert(SpeechOptions.Load().SystemVoice == string.Empty && !File.Exists(SettingsPath), "loading after rejected save remains non-writing");
     }
 
-    /// <summary>不显示窗口、不触发试听；检查真实控件、音色映射、各服务草稿和销毁路径。</summary>
+    private static void WriteLegacySettings(string systemVoice, bool mixedCase)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+        string[] keys = mixedCase
+            ? new[] { "PrOvIdEr", "VoIcE", "EnDpOiNt", "MoDeL", "PrOtEcTeDaPiKeY", "aPiKeY" }
+            : ObsoleteKeys;
+        var text = new StringBuilder("# Legacy migration fixture; no usable credentials.\r\n");
+        for (int i = 0; i < keys.Length; i++) text.Append(keys[i]).Append("=obsolete-test-value-").Append(i).Append("\r\n");
+        text.Append("systemVoice=").Append(systemVoice).Append("\r\n");
+        text.Append("futureSpeechSetting=keep this 中文 value\r\ncustomFlag=alpha=beta\r\n");
+        File.WriteAllText(SettingsPath, text.ToString(), new UTF8Encoding(true));
+    }
+
+    private static void AssertObsoleteKeysRemoved()
+    {
+        var settings = new PracticeSettings("speech");
+        foreach (string key in ObsoleteKeys)
+            Assert(settings.GetString(key, null) == null, "migration removes obsolete settings key " + key);
+        Assert(!File.ReadAllText(SettingsPath, Encoding.UTF8).Contains("obsolete-test-value-"), "obsolete settings values are discarded instead of retained under another key");
+    }
+
+    private static void AssertUnknownSettingsPreserved()
+    {
+        var settings = new PracticeSettings("speech");
+        Assert(settings.GetString("futureSpeechSetting", null) == "keep this 中文 value", "migration and save preserve unknown Unicode settings");
+        Assert(settings.GetString("customFlag", null) == "alpha=beta", "migration and save preserve unknown values containing equals signs");
+    }
+
+    /// <summary>只使用假安装列表，不枚举本机、不创建合成器，也不依赖测试机安装哪些音色。</summary>
+    private static void VoiceChoices()
+    {
+        var voices = FakeVoices();
+        foreach (string name in new[] { "Id", "Name", "Language", "Gender" })
+        {
+            var field = typeof(SystemVoiceChoice).GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            Assert(field != null && field.FieldType == typeof(string) && field.IsInitOnly, "voice choice metadata is immutable: " + name);
+        }
+        Assert(voices[0].Id == "test-en-us" && voices[0].Name == "English voice - English (United States)"
+            && voices[0].Language == "en-US" && voices[0].Gender == "Male", "voice choice retains its installed identity and metadata");
+        for (int i = 0; i < voices.Length; i++)
+        {
+            var voice = voices[i];
+            Assert(!string.IsNullOrWhiteSpace(voice.DisplayName) && voice.DisplayName.Contains(ShortName(voice.Name)), "display label contains a readable voice name");
+            Assert(voice.ToString() == voice.DisplayName, "native voice selector uses the display label");
+            Assert(voice.IsChinese == (i != 0), "Chinese classification follows installed language metadata");
+            Assert(voice.Matches(voice.Id) && voice.Matches(voice.Name) && voice.Matches(ShortName(voice.Name)), "saved ID, full legacy name and short legacy name match a voice");
+            Assert(!voice.Matches(null) && !voice.Matches(string.Empty) && !voice.Matches("uninstalled-voice"), "unrecognized saved selections do not match");
+            Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(voices, voice.Id), voice), "every installed voice can be chosen independently by ID");
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(voices, voices[i].Name), voices[i]), "full legacy name selects the matching installed voice");
+            Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(voices, ShortName(voices[i].Name)), voices[i]), "short legacy name selects the matching installed voice");
+        }
+        foreach (string saved in new[] { null, string.Empty, "removed-installed-voice" })
+            Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(voices, saved), voices[1]), "automatic or stale selection prefers the first Chinese voice");
+        var nonChinese = new[] { voices[0], new SystemVoiceChoice("test-fr-fr", "French voice", "fr-FR", "Female") };
+        Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(nonChinese, string.Empty), nonChinese[0]), "without a Chinese voice automatic selection uses the first installed voice");
+        Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(nonChinese, "removed-installed-voice"), nonChinese[0]), "stale selection without a Chinese voice uses the first installed voice");
+        Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(nonChinese, nonChinese[1].Id), nonChinese[1]), "explicit non-Chinese voice overrides automatic fallback");
+        Assert(WindowsSpeechEngine.ChooseVoice(new SystemVoiceChoice[0], string.Empty) == null, "empty installed list has no fallback voice");
+        Assert(WindowsSpeechEngine.ChooseVoice(null, "removed-installed-voice") == null, "absent installed list has no fallback voice");
+
+        var runtimeField = typeof(SystemVoiceChoice).GetField("IsWindowsRuntime", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        Assert(runtimeField != null && runtimeField.FieldType == typeof(bool) && runtimeField.IsInitOnly, "native runtime identity is immutable voice metadata");
+        foreach (var voice in voices)
+            Assert(!voice.IsWindowsRuntime, "four-argument voice choices default to desktop Windows voices");
+        string[] installedNames = { "Microsoft Huihui Desktop - Chinese (Simplified)", "Microsoft Kangkang - Chinese (Simplified)", "Microsoft Yaoyao - Chinese (Simplified)" };
+        string[] chineseNames = { "慧慧", "康康", "瑶瑶" };
+        string[] genders = { "Female", "Male", "Female" };
+        for (int i = 0; i < installedNames.Length; i++)
+        {
+            var voice = new SystemVoiceChoice("test-runtime-" + i, installedNames[i], "zh-CN", genders[i], true);
+            Assert(voice.IsWindowsRuntime && voice.IsChinese, "five-argument constructor preserves the native runtime flag and Chinese language");
+            Assert(voice.DisplayName.Contains(chineseNames[i]) && voice.DisplayName.Contains(i == 1 ? "男声" : "女声"), "known Chinese voices display localized names and gender labels");
+            Assert(voice.ToString() == voice.DisplayName, "localized runtime labels remain usable by the native selector");
+            foreach (string saved in new[] { voice.Id, voice.Name, ShortName(voice.Name) })
+            {
+                Assert(voice.Matches(saved), "runtime flag and localized label do not change ID or legacy-name matching");
+                Assert(object.ReferenceEquals(WindowsSpeechEngine.ChooseVoice(new[] { voices[0], voice }, saved), voice), "runtime voice can be selected by saved identity without synthesis");
+            }
+        }
+        Assert(!new SystemVoiceChoice("test-explicit-desktop", "Desktop voice", "en-US", "Female", false).IsWindowsRuntime, "five-argument constructor also preserves an explicit desktop flag");
+    }
+
+    /// <summary>仅传入无效音频；断言在文件创建和原生播放之前拒绝，不提供任何可播放 WAV。</summary>
+    private static void WaveValidation()
+    {
+        byte[] wrongRiff = new byte[44];
+        Array.Copy(Encoding.ASCII.GetBytes("NOPE"), 0, wrongRiff, 0, 4);
+        Array.Copy(Encoding.ASCII.GetBytes("WAVE"), 0, wrongRiff, 8, 4);
+        byte[] wrongWave = new byte[44];
+        Array.Copy(Encoding.ASCII.GetBytes("RIFF"), 0, wrongWave, 0, 4);
+        Array.Copy(Encoding.ASCII.GetBytes("NOPE"), 0, wrongWave, 8, 4);
+        byte[] oversized = new byte[8 * 1024 * 1024 + 1];
+        Array.Copy(Encoding.ASCII.GetBytes("RIFF"), 0, oversized, 0, 4);
+        Array.Copy(Encoding.ASCII.GetBytes("WAVE"), 0, oversized, 8, 4);
+        foreach (byte[] invalid in new[] { null, new byte[0], new byte[1], new byte[43], wrongRiff, wrongWave, oversized })
+        {
+            var error = Throws<InvalidOperationException>(delegate { WindowsWavePlayer.Play(invalid, CancellationToken.None); }, "null, short, malformed and oversized WAV data are rejected");
+            Assert(error.Message == "Windows 未生成有效的语音音频。", "invalid WAV fails validation before file creation or native playback");
+        }
+        using (var cancellation = new CancellationTokenSource())
+        {
+            cancellation.Cancel();
+            foreach (byte[] invalid in new[] { null, new byte[0], oversized })
+                Throws<OperationCanceledException>(delegate { WindowsWavePlayer.Play(invalid, cancellation.Token); }, "pre-cancellation is checked before even invalid or null WAV data");
+        }
+    }
+
+    private static SystemVoiceChoice[] FakeVoices()
+    {
+        return new[]
+        {
+            new SystemVoiceChoice("test-en-us", "English voice - English (United States)", "en-US", "Male"),
+            new SystemVoiceChoice("test-zh-cn", "简体中文音色 - Chinese (Simplified)", "zh-CN", "Female"),
+            new SystemVoiceChoice("test-zh-tw", "繁體中文音色 - Chinese (Traditional)", "zh-TW", "Male"),
+            new SystemVoiceChoice("test-duplicate-1", "同名中文音色", "zh-CN", "Female"),
+            new SystemVoiceChoice("test-duplicate-2", "同名中文音色", "zh-CN", "Female")
+        };
+    }
+
+    private static string ShortName(string name)
+    { int suffix = name.IndexOf(" - ", StringComparison.Ordinal); return suffix < 0 ? name : name.Substring(0, suffix); }
+
+    /// <summary>窗口不显示，不按试听；仅构造预览对象、选择假音色和验证保存/取消生命周期。</summary>
     private static void SettingsDialog()
     {
-        string path = Path.Combine(Root, "conf", "speech.ini");
-        byte[] original = File.Exists(path) ? File.ReadAllBytes(path) : null;
+        byte[] original = File.Exists(SettingsPath) ? File.ReadAllBytes(SettingsPath) : null;
         try
         {
+            var voices = FakeVoices();
+            string chinesePreview = PreviewSample("ChinesePreview"), englishPreview = PreviewSample("EnglishPreview");
+            Assert(!string.IsNullOrWhiteSpace(chinesePreview) && !string.IsNullOrWhiteSpace(englishPreview) && chinesePreview != englishPreview, "Chinese and English preview defaults are distinct nonempty samples");
+            string error;
+            Assert(new SpeechOptions { SystemVoice = voices[0].Id }.Save(out error), "dialog fixture saves only in the isolated directory");
+            byte[] saved = File.ReadAllBytes(SettingsPath);
+            var input = new SpeechOptions();
             PracticeSpeech preview;
-            using (var form = new SpeechSettingsForm(new SpeechOptions(), new[] { "Installed voice A", "Installed voice B" }))
+            using (var form = new SpeechSettingsForm(input, voices))
             {
-                var provider = Field<ComboBox>(form, "_providerBox");
-                var voice = Field<ComboBox>(form, "_voiceBox");
                 var system = Field<ComboBox>(form, "_systemBox");
-                var endpoint = Field<TextBox>(form, "_endpointBox");
-                var model = Field<TextBox>(form, "_modelBox");
-                var key = Field<TextBox>(form, "_apiKeyBox");
+                var text = Field<TextBox>(form, "_testBox");
+                var status = Field<Label>(form, "_statusLabel");
                 preview = Field<PracticeSpeech>(form, "_preview");
-                Assert(provider.SelectedIndex == 0 && ReadDialog(form).Provider == SpeechProvider.System, "dialog defaults to offline provider");
-                Assert(!voice.Enabled && !endpoint.Enabled && !model.Enabled && !key.Enabled && system.Enabled, "offline mode disables online fields and retains system voice selection");
-                Assert(provider.DropDownStyle == ComboBoxStyle.DropDownList && key.UseSystemPasswordChar && !key.Multiline, "provider is a native choice and credential is masked single-line input");
-                Assert(system.Items.Count == 3 && system.SelectedIndex == 0, "native system voice selector includes auto and installed voices");
-                Assert(!string.IsNullOrEmpty(form.AccessibleName), "dialog has an accessible name");
-                foreach (Control control in new Control[] { provider, voice, system, endpoint, model, key, Field<TextBox>(form, "_testBox") })
-                    Assert(control.TabStop && !string.IsNullOrEmpty(control.AccessibleName), "settings inputs have keyboard focus and accessible names");
+                Assert(system.DropDownStyle == ComboBoxStyle.DropDownList && system.Enabled, "installed voice is an enabled native non-editable choice");
+                Assert(system.Items.Count == voices.Length + 1 && system.SelectedIndex == 0 && ReadDialog(form).SystemVoice == string.Empty, "first selector entry is automatic and saves an empty ID");
+                Assert(!string.IsNullOrWhiteSpace(Convert.ToString(system.Items[0])), "automatic selection has a readable label");
+                Assert(!string.IsNullOrWhiteSpace(form.AccessibleName), "dialog has an accessible name");
+                foreach (Control control in new Control[] { system, text })
+                    Assert(control.TabStop && !string.IsNullOrWhiteSpace(control.AccessibleName), "voice and preview text support keyboard focus and accessibility");
+                Assert(status != null && !string.IsNullOrWhiteSpace(status.AccessibleName), "speech status is an accessible native label");
                 var controls = new List<Control>(); CollectControls(form, controls);
+                int comboCount = 0, textCount = 0, buttonCount = 0;
                 Button test = null, stop = null;
                 foreach (Control control in controls)
                 {
+                    if (control is ComboBox) comboCount++;
+                    if (control is TextBox) textCount++;
                     var button = control as Button;
-                    if (button != null && button.AccessibleName == "试听当前设置，不保存") test = button;
-                    if (button != null && button.AccessibleName == "停止试听") stop = button;
+                    if (button == null) continue;
+                    buttonCount++;
+                    if (button.Text.Contains("&T")) test = button;
+                    if (button.Text.Contains("&S")) stop = button;
                 }
+                Assert(comboCount == 1 && textCount == 1 && buttonCount == 4, "dialog contains only the Windows voice choice, preview text and four native actions");
+                foreach (string name in new[] { "_providerBox", "_voiceBox", "_endpointBox", "_modelBox", "_apiKeyBox", "_prepareButton" })
+                    Assert(form.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) == null, "removed service or resource-install control is absent: " + name);
                 var save = form.AcceptButton as Button; var cancel = form.CancelButton as Button;
-                Assert(test != null && stop != null && test.TabStop && stop.TabStop && test.Text.Contains("&T") && stop.Text.Contains("&S"), "preview and stop are accessible native keyboard buttons");
-                Assert(save != null && save.TabStop && save.AccessibleName == "保存并应用语音设置" && save.Text.Contains("&A"), "native accessible save is default keyboard action");
-                Assert(cancel != null && cancel.DialogResult == DialogResult.Cancel && cancel.TabStop, "native cancel supports Escape");
-
-                provider.SelectedIndex = 1;
-                Assert(ReadDialog(form).Provider == SpeechProvider.Volcengine && voice.Enabled && endpoint.Enabled && model.Enabled && key.Enabled, "official online provider enables its fields");
-                Assert(voice.Items.Count == 2 && Convert.ToString(voice.Items[0]) == "熊二 2.0" && Convert.ToString(voice.Items[1]) == "咆哮小哥 2.0", "official presets display readable names");
-                voice.SelectedIndex = 0; Assert(ReadDialog(form).Voice == SpeechOptions.BearVoice, "bear preset maps display name to actual voice ID");
-                voice.SelectedIndex = 1; Assert(ReadDialog(form).Voice == SpeechOptions.RoaringVoice, "roaring preset maps display name to actual voice ID");
-                Assert(endpoint.Text == SpeechOptions.DefaultEndpoint && model.Text == "seed-tts-2.0" && key.Text.Length == 0, "official endpoint/resource defaults have no credential");
-                string officialKey = "speech-test-" + Guid.NewGuid().ToString("N"); Secrets.Add(officialKey);
-                endpoint.Text = "https://official.example.invalid/speech"; model.Text = "official-resource"; key.Text = officialKey;
-                var official = ReadDialog(form);
-
-                provider.SelectedIndex = 2;
-                Assert(ReadDialog(form).Provider == SpeechProvider.Ai && endpoint.Text.Length == 0 && model.Text.Length == 0 && key.Text.Length == 0, "switching to compatible service never transfers official endpoint/resource/key");
-                Assert(voice.DropDownStyle == ComboBoxStyle.DropDown && voice.Items.Count == 3 && Convert.ToString(voice.Items[0]) == "紫薇"
-                    && Convert.ToString(voice.Items[1]) == "咆哮哥" && Convert.ToString(voice.Items[2]) == "熊二", "compatible service keeps editable native presets");
-                voice.SelectedIndex = 0; Assert(ReadDialog(form).Voice == "紫薇", "compatible preset preserves provider-facing voice value");
-                voice.Text = " custom-compatible-id "; endpoint.Text = " https://compatible.example.invalid/speech "; model.Text = " compatible-model ";
-                string compatibleKey = "speech-test-" + Guid.NewGuid().ToString("N"); Secrets.Add(compatibleKey); key.Text = compatibleKey;
+                Assert(test != null && stop != null && test.TabStop && stop.TabStop
+                    && !string.IsNullOrWhiteSpace(test.AccessibleName) && !string.IsNullOrWhiteSpace(stop.AccessibleName), "preview Alt+T and stop Alt+S are accessible native buttons");
+                Assert(save != null && save.TabStop && save.Text.Contains("&A") && !string.IsNullOrWhiteSpace(save.AccessibleName), "save Alt+A is the accessible default action");
+                Assert(cancel != null && cancel.TabStop && cancel.DialogResult == DialogResult.Cancel, "native Cancel supports Escape");
+                Assert(text.Text == chinesePreview, "automatic voice initially uses the Chinese preview sample");
+                system.SelectedIndex = 1;
+                Assert(text.Text == englishPreview, "selecting a non-Chinese voice switches the default preview to English");
+                Assert(status.Text.Contains("中文") && status.Text.Contains("建议") && status.AccessibleName == status.Text, "non-Chinese voice selection accessibly recommends Chinese voices for Chinese practice");
                 system.SelectedIndex = 2;
-                var compatible = ReadDialog(form);
-                Assert(compatible.Voice == "custom-compatible-id" && compatible.Model == "compatible-model" && compatible.Endpoint == "https://compatible.example.invalid/speech",
-                    "custom voice IDs remain editable and fields are trimmed");
-                Assert(compatible.SystemVoice == "Installed voice B", "fallback system voice is independently selected");
-                provider.SelectedIndex = 0; Assert(ReadDialog(form).Provider == SpeechProvider.System && !key.Enabled, "return to offline mode disables online use");
-                provider.SelectedIndex = 1;
-                var restored = ReadDialog(form);
-                Assert(restored.Endpoint == official.Endpoint && restored.Model == official.Model && restored.Voice == official.Voice && restored.ApiKey == officialKey, "official draft and key restore after compatible/offline switches");
-                provider.SelectedIndex = 2; restored = ReadDialog(form);
-                Assert(restored.Endpoint == compatible.Endpoint && restored.Model == compatible.Model && restored.Voice == compatible.Voice && restored.ApiKey == compatibleKey, "compatible draft and key restore without official credential transfer");
-                Assert(!Field<bool>(preview, "_disposed") && !form.IsHandleCreated, "unshown dialog preview remains inactive without window handle");
-            }
-            Assert(Field<bool>(preview, "_disposed") && Field<bool>(Field<SpeechPlaybackQueue>(preview, "_queue"), "_disposed"), "disposing unshown dialog closes preview and rejects queued speech");
-            foreach (SpeechProvider source in new[] { SpeechProvider.Ai, SpeechProvider.Volcengine })
-            {
-                var saved = ValidOptions(source == SpeechProvider.Ai ? "https://custom.example.invalid/speech" : SpeechOptions.DefaultEndpoint);
-                saved.Provider = source;
-                using (var form = new SpeechSettingsForm(saved, new string[0]))
+                Assert(text.Text == chinesePreview, "selecting a Chinese voice restores the Chinese default sample");
+                system.SelectedIndex = 1;
+                Assert(text.Text == englishPreview, "selecting English again restores its default sample");
+                system.SelectedIndex = 0;
+                Assert(text.Text == chinesePreview, "returning to Automatic restores the Chinese default sample");
+                string customPreview = "Custom preview text，保留用户输入。";
+                text.Text = customPreview;
+                foreach (int index in new[] { 1, 2, 0 })
                 {
-                    var provider = Field<ComboBox>(form, "_providerBox");
-                    Assert(ReadDialog(form).Provider == source && ReadDialog(form).ApiKey == saved.ApiKey, "dialog restores initially selected provider credential");
-                    provider.SelectedIndex = source == SpeechProvider.Ai ? 1 : 2;
-                    Assert(ReadDialog(form).ApiKey.Length == 0, "saved credential never migrates into another provider");
-                    provider.SelectedIndex = source == SpeechProvider.Ai ? 2 : 1;
-                    Assert(ReadDialog(form).ApiKey == saved.ApiKey, "initial provider credential survives round-trip switching");
+                    system.SelectedIndex = index;
+                    Assert(text.Text == customPreview, "switching English, Chinese and Automatic preserves custom preview text");
                 }
+                SelectionStopsPreview(form, 1);
+                Assert(text.Text == customPreview, "stopping old preview on selection also preserves custom text");
+                for (int i = 0; i < voices.Length; i++)
+                {
+                    Assert(Convert.ToString(system.Items[i + 1]) == voices[i].DisplayName, "selector displays each supplied installed voice label");
+                    system.SelectedIndex = i + 1;
+                    Assert(ReadDialog(form).SystemVoice == voices[i].Id, "all supplied voices remain independently selectable, including duplicate names");
+                }
+                system.SelectedIndex = 0;
+                Assert(ReadDialog(form).SystemVoice == string.Empty && input.SystemVoice == string.Empty, "returning to automatic leaves the caller's options unchanged");
+                text.Text = "仅修改草稿，不应朗读或保存。";
+                Click(stop);
+                Assert(!string.IsNullOrWhiteSpace(status.Text), "stopping an idle preview updates status safely");
+                AssertPreviewIdle(preview);
+                Assert(!form.IsHandleCreated, "dialog checks never display a window");
+                Assert(Equal(saved, File.ReadAllBytes(SettingsPath)), "selection and preview-text changes do not save settings");
+                Click(cancel);
+                Assert(Equal(saved, File.ReadAllBytes(SettingsPath)), "Cancel does not persist draft settings");
             }
-            Assert(original == null ? !File.Exists(path) : Equal(original, File.ReadAllBytes(path)), "editing or cancelling dialogs never persists draft settings");
-        }
-        finally
-        {
-            if (original != null) File.WriteAllBytes(path, original);
-            else if (File.Exists(path)) File.Delete(path);
-        }
-    }
+            AssertPreviewDisposed(preview);
 
-    /// <summary>Kokoro 首期仅晓晓；测试不安装模型、不启动真实工作进程、不播放音频。</summary>
-    private static void Kokoro()
-    {
-        Assert((int)SpeechProvider.System == 0 && (int)SpeechProvider.Ai == 1 && (int)SpeechProvider.Volcengine == 2
-            && (int)SpeechProvider.Kokoro == 3, "Kokoro appends provider without changing existing persisted enum values");
-        Assert(KokoroVoices.All.Length == 1, "first offline Kokoro release exposes only the requested voice");
-        var voice = KokoroVoices.Find("zf_xiaoxiao");
-        Assert(voice != null && voice.Id == "zf_xiaoxiao" && voice.SpeakerId == 47 && !string.IsNullOrWhiteSpace(voice.Name), "Kokoro xiaoxiao registry maps readable name to ID and speaker 47");
-        foreach (string unsupported in new[] { null, string.Empty, "unknown", "zf_xiaobei", "zf_xiaoni", "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang" })
-            Assert(KokoroVoices.Find(unsupported) == null, "unknown and deferred Kokoro voices are unavailable");
-
-        string path = Path.Combine(Root, "conf", "speech.ini");
-        byte[] original = File.Exists(path) ? File.ReadAllBytes(path) : null;
-        try
-        {
-            var options = new SpeechOptions { Provider = SpeechProvider.Kokoro, Voice = "zf_xiaoxiao", ApiKey = string.Empty,
-                Endpoint = string.Empty, Model = string.Empty, SystemVoice = "Local fallback voice" };
-            Assert(options.Validate() == null, "Kokoro requires no endpoint, model or API key");
-            string error;
-            Assert(options.Save(out error) && error == null, "keyless Kokoro settings save without an installed model");
-            string saved = File.ReadAllText(path, Encoding.UTF8);
-            Assert(saved.Contains("provider=Kokoro") && saved.Contains("voice=zf_xiaoxiao") && new PracticeSettings("speech").GetString("protectedApiKey", "missing") == string.Empty,
-                "Kokoro persists readable enum and voice with no protected credential");
-            var loaded = SpeechOptions.Load();
-            Assert(loaded.Provider == SpeechProvider.Kokoro && loaded.Voice == "zf_xiaoxiao" && loaded.SystemVoice == options.SystemVoice
-                && loaded.Endpoint.Length == 0 && loaded.Model.Length == 0 && loaded.ApiKey.Length == 0, "Kokoro configuration restores local voice and system fallback without online credentials");
-            foreach (string invalid in new[] { string.Empty, "unknown", "zf_xiaobei", "zf_xiaoxiao\r\n" })
+            for (int i = 0; i < voices.Length; i++)
+            using (var form = new SpeechSettingsForm(new SpeechOptions { SystemVoice = voices[i].Id }, voices))
             {
-                var bad = options.Copy(); bad.Voice = invalid;
-                Assert(bad.Validate() != null && !bad.Save(out error) && File.ReadAllText(path, Encoding.UTF8) == saved, "unsupported Kokoro voice cannot replace saved configuration");
+                Assert(Field<ComboBox>(form, "_systemBox").SelectedIndex == i + 1 && ReadDialog(form).SystemVoice == voices[i].Id, "opening saved IDs restores every installed entry independently");
+                Assert(Field<TextBox>(form, "_testBox").Text == (voices[i].IsChinese ? chinesePreview : englishPreview), "initially saved voice receives the matching Chinese or English default sample");
+                AssertPreviewIdle(Field<PracticeSpeech>(form, "_preview"));
             }
-            using (var form = new SpeechSettingsForm(new SpeechOptions(), new[] { "Local fallback voice" }))
+            for (int i = 0; i < 3; i++)
+            foreach (string legacy in new[] { voices[i].Name, ShortName(voices[i].Name) })
+            using (var form = new SpeechSettingsForm(new SpeechOptions { SystemVoice = legacy }, voices))
+                Assert(Field<ComboBox>(form, "_systemBox").SelectedIndex == i + 1 && ReadDialog(form).SystemVoice == voices[i].Id, "dialog maps legacy voice names to installed IDs");
+
+            using (var form = new SpeechSettingsForm(new SpeechOptions { SystemVoice = "removed-installed-voice" }, voices))
             {
-                var provider = Field<ComboBox>(form, "_providerBox");
-                var voices = Field<ComboBox>(form, "_voiceBox");
-                var key = Field<TextBox>(form, "_apiKeyBox");
-                var endpoint = Field<TextBox>(form, "_endpointBox");
-                var model = Field<TextBox>(form, "_modelBox");
-                Assert(provider.Items.Count == 4 && provider.SelectedIndex == 0, "Kokoro appends fourth UI provider while default remains offline system");
-                Assert(!LocallyVisible(endpoint) && !LocallyVisible(model) && !LocallyVisible(key), "system provider hides online credential controls");
-                provider.SelectedIndex = 3;
-                var selected = ReadDialog(form);
-                Assert(selected.Provider == SpeechProvider.Kokoro && selected.Voice == "zf_xiaoxiao" && selected.Validate() == null, "selecting Kokoro defaults directly to valid keyless xiaoxiao");
-                Assert(voices.Enabled && voices.Items.Count == 1 && Convert.ToString(voices.Items[0]) == voice.Name, "offline selector exposes only readable xiaoxiao preset");
-                voices.SelectedIndex = 0;
-                Assert(ReadDialog(form).Voice == "zf_xiaoxiao", "offline preset resolves to worker voice ID");
-                Assert(!endpoint.Enabled && !model.Enabled && !key.Enabled && !LocallyVisible(endpoint) && !LocallyVisible(model) && !LocallyVisible(key), "Kokoro hides and disables all online fields");
+                Assert(Field<ComboBox>(form, "_systemBox").SelectedIndex == 0 && ReadDialog(form).SystemVoice == string.Empty, "stale saved ID falls back to automatic in the dialog");
+                Field<ComboBox>(form, "_systemBox").SelectedIndex = 2;
+                preview = Field<PracticeSpeech>(form, "_preview");
+                form.Close();
+                Assert(Equal(saved, File.ReadAllBytes(SettingsPath)), "closing the dialog does not save the replacement voice");
+            }
+            AssertPreviewDisposed(preview);
+            using (var form = new SpeechSettingsForm(new SpeechOptions { SystemVoice = "removed-installed-voice" }, new SystemVoiceChoice[0]))
+                Assert(Field<ComboBox>(form, "_systemBox").Items.Count == 1 && ReadDialog(form).SystemVoice == string.Empty, "a machine without voices still offers automatic selection");
+            Assert(Equal(saved, File.ReadAllBytes(SettingsPath)), "opening and disposing settings dialogs never writes configuration");
+
+            File.WriteAllText(SettingsPath, "systemVoice=" + voices[0].Id + "\r\ncustomSpeechFlag=keep\r\n", new UTF8Encoding(true));
+            saved = File.ReadAllBytes(SettingsPath);
+            using (var form = new SpeechSettingsForm(new SpeechOptions { SystemVoice = voices[0].Id }, voices))
+            {
+                Field<ComboBox>(form, "_systemBox").SelectedIndex = voices.Length;
+                Field<TextBox>(form, "_testBox").Text = "保存不得触发试听。";
+                preview = Field<PracticeSpeech>(form, "_preview");
+                Assert(Equal(saved, File.ReadAllBytes(SettingsPath)), "draft remains unsaved until Apply is clicked");
+                Click((Button)form.AcceptButton);
+                Assert(form.DialogResult == DialogResult.OK, "successful Apply completes the settings dialog");
+                var settings = new PracticeSettings("speech");
+                Assert(settings.GetString("systemVoice", null) == voices[voices.Length - 1].Id, "Apply persists the selected installed ID");
+                Assert(settings.GetString("customSpeechFlag", null) == "keep", "Apply preserves unknown existing settings");
+                AssertPreviewIdle(preview);
+            }
+            AssertPreviewDisposed(preview);
+            File.Delete(SettingsPath);
+            using (var form = new SpeechSettingsForm(new SpeechOptions(), voices))
+            {
                 Field<ComboBox>(form, "_systemBox").SelectedIndex = 1;
-                Assert(ReadDialog(form).SystemVoice == "Local fallback voice", "Kokoro retains selectable system fallback voice");
-                provider.SelectedIndex = 1;
-                Assert(LocallyVisible(endpoint) && LocallyVisible(model) && LocallyVisible(key) && endpoint.Enabled && key.Enabled, "online provider restores online fields");
-                string secret = "speech-test-" + Guid.NewGuid().ToString("N"); Secrets.Add(secret); key.Text = secret;
-                provider.SelectedIndex = 3;
-                Assert(ReadDialog(form).ApiKey.Length == 0 && ReadDialog(form).Voice == "zf_xiaoxiao", "online credential never transfers into Kokoro draft");
-                provider.SelectedIndex = 1; Assert(ReadDialog(form).ApiKey == secret, "online draft credential survives Kokoro round trip");
+                Click((Button)form.CancelButton);
+                form.Close();
             }
-            using (var form = new SpeechSettingsForm(loaded, new[] { "Local fallback voice" }))
-                Assert(Field<ComboBox>(form, "_providerBox").SelectedIndex == 3 && ReadDialog(form).Voice == "zf_xiaoxiao", "saved Kokoro opens selected with actual voice ID");
-            Assert(File.ReadAllText(path, Encoding.UTF8) == saved, "offline UI draft editing never writes configuration");
+            Assert(!File.Exists(SettingsPath), "opening and cancelling settings does not create a missing configuration");
         }
         finally
         {
-            if (original != null) File.WriteAllBytes(path, original);
-            else if (File.Exists(path)) File.Delete(path);
+            if (original != null) File.WriteAllBytes(SettingsPath, original);
+            else if (File.Exists(SettingsPath)) File.Delete(SettingsPath);
         }
-        string missing = Path.Combine(Root, "obj", "kokoro-missing-" + Guid.NewGuid().ToString("N"));
-        Assert(!Directory.Exists(missing), "Kokoro missing-installation fixture starts absent");
-        Assert(!string.IsNullOrWhiteSpace(KokoroSpeechClient.InstallationError(missing)), "missing local Kokoro installation has readable error instead of crashing");
-        var client = new KokoroSpeechClient(missing);
-        try
-        {
-            using (var cancellation = new CancellationTokenSource())
-            {
-                cancellation.Cancel();
-                Throws<OperationCanceledException>(delegate { client.Synthesize("你好", "zf_xiaoxiao", cancellation.Token); }, "pre-cancelled Kokoro synthesis aborts before installation check or worker startup");
-            }
-            Throws<ArgumentException>(delegate { client.Synthesize("你好", "unknown", CancellationToken.None); }, "worker path rejects unsupported voice");
-            Throws<InvalidOperationException>(delegate { client.Synthesize("你好", "zf_xiaoxiao", CancellationToken.None); }, "missing local resources fail safely without download or playback");
-            Assert(!Directory.Exists(missing), "failed or cancelled Kokoro synthesis creates no installation or worker artifacts");
-        }
-        finally { client.Dispose(); }
-        client.Dispose();
-        Throws<ObjectDisposedException>(delegate { client.Synthesize("你好", "zf_xiaoxiao", CancellationToken.None); }, "disposed local client rejects further synthesis");
     }
 
-    // Control.Visible 包含未显示父窗口的状态；只检查控件自己的可见位，不必显示或试听窗口。
-    private static bool LocallyVisible(Control control)
-    { return (bool)typeof(Control).GetMethod("GetState", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(control, new object[] { 2 }); }
+    private static string PreviewSample(string name)
+    { return (string)typeof(SpeechSettingsForm).GetField(name, BindingFlags.Static | BindingFlags.NonPublic).GetRawConstantValue(); }
+
+    private static void SelectionStopsPreview(SpeechSettingsForm form, int selectedIndex)
+    {
+        var system = Field<ComboBox>(form, "_systemBox");
+        var preview = Field<PracticeSpeech>(form, "_preview");
+        var queue = Field<SpeechPlaybackQueue>(preview, "_queue");
+        object gate = Field<object>(queue, "_gate");
+        int stale = 0;
+        using (var started = new ManualResetEvent(false))
+        using (var cancelled = new ManualResetEvent(false))
+        using (var release = new ManualResetEvent(false))
+        {
+            try
+            {
+                Assert(system.SelectedIndex != selectedIndex, "preview-stop fixture changes the selected voice");
+                // 只运行同步信号，不调用 Say、合成器或音频播放器。
+                queue.Enqueue(delegate(CancellationToken token)
+                {
+                    started.Set(); WaitWorker(token.WaitHandle); cancelled.Set(); WaitWorker(release); token.ThrowIfCancellationRequested();
+                }, false);
+                Wait(started, "fake preview work is active before switching voice");
+                queue.Enqueue(delegate { Interlocked.Increment(ref stale); }, false);
+                system.SelectedIndex = selectedIndex;
+                Wait(cancelled, "changing voice cancels active fake preview work");
+                lock (gate)
+                    Assert(Field<Queue<Action<CancellationToken>>>(queue, "_items").Count == 0, "changing voice clears stale work without queuing a new preview");
+                release.Set();
+                Assert(SpinWait.SpinUntil(delegate { lock (gate) return !Field<bool>(queue, "_running"); }, Timeout), "cancelled fake preview finishes without replacement playback");
+                Assert(stale == 0, "voice selection never starts stale queued preview work");
+            }
+            finally
+            {
+                preview.Stop(); release.Set();
+                Assert(SpinWait.SpinUntil(delegate { lock (gate) return !Field<bool>(queue, "_running"); }, Timeout), "fake preview cleanup finishes before test signals are disposed");
+            }
+        }
+    }
+
+    private static void AssertPreviewIdle(PracticeSpeech preview)
+    {
+        var queue = Field<SpeechPlaybackQueue>(preview, "_queue");
+        Assert(!Field<bool>(queue, "_running") && Field<Queue<Action<CancellationToken>>>(queue, "_items").Count == 0, "constructing, editing, stopping or saving a dialog never queues playback");
+    }
+
+    private static void AssertPreviewDisposed(PracticeSpeech preview)
+    {
+        Assert(Field<bool>(preview, "_disposed") && Field<bool>(Field<SpeechPlaybackQueue>(preview, "_queue"), "_disposed"), "closing or disposing an unshown dialog disposes its preview queue");
+    }
 
     private static T Field<T>(object target, string name)
     { return (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target); }
@@ -313,31 +426,8 @@ internal static class SpeechTests
     { return (SpeechOptions)typeof(SpeechSettingsForm).GetMethod("ReadOptions", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null); }
     private static void CollectControls(Control parent, List<Control> result)
     { foreach (Control child in parent.Controls) { result.Add(child); CollectControls(child, result); } }
-
-    /// <summary>分段逐字重组，不丢空白、标点或代理对；只验二进制签名，绝不播放声音。</summary>
-    private static void TextAndAudio()
-    {
-        string emoji = char.ConvertFromUtf32(0x1F600);
-        foreach (string text in new[] { string.Empty, "短句", new string('甲', 160), new string('甲', 39) + emoji + new string('乙', 80),
-            Repeat(emoji, 57), "  第一段，保留空格。\r\n" + Repeat("第二段、第三段！", 20) + "\t尾部  ",
-            new string('甲', 12) + "，" + new string('乙', 26) + emoji + "。" + new string('丙', 45) })
-        {
-            var parts = new List<string>(AiSpeechClient.SplitText(text));
-            Assert(string.Concat(parts.ToArray()) == text, "split rejoins exactly, including whitespace and surrogate pairs");
-            Assert(text.Length != 0 || parts.Count == 0, "empty input yields no segments");
-            foreach (string part in parts)
-            {
-                Assert(part.Length > 0 && part.Length <= 40, "each speech segment is nonempty and at most 40 UTF-16 code units");
-                Assert(!char.IsLowSurrogate(part[0]) && !char.IsHighSurrogate(part[part.Length - 1]), "segment boundaries never bisect surrogate pairs");
-            }
-        }
-        Assert(AiSpeechClient.AudioExtension(Mp3()) == ".mp3", "ID3 MP3 binary accepted");
-        Assert(AiSpeechClient.AudioExtension(new byte[] { 255, 251, 144, 0 }) == ".mp3", "MP3 frame sync accepted without ID3");
-        Assert(AiSpeechClient.AudioExtension(Wave()) == ".wav", "PCM WAV binary accepted");
-        foreach (byte[] bytes in new[] { null, new byte[0], Encoding.UTF8.GetBytes("{\"audio\":\"https://example.invalid/file.mp3\"}"),
-            Encoding.UTF8.GetBytes("<html>error</html>"), new byte[] { 73, 68, 51 }, new byte[] { 255, 224, 0, 0 } })
-            Throws<InvalidOperationException>(delegate { AiSpeechClient.AudioExtension(bytes); }, "JSON, links, HTML, empty and invalid audio rejected");
-    }
+    private static void Click(Button button)
+    { typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(button, new object[] { EventArgs.Empty }); }
 
     private static void QueueFifo()
     {
@@ -462,6 +552,60 @@ internal static class SpeechTests
         }
     }
 
+    private static void QueueConcurrentStopDispose()
+    {
+        using (var started = new ManualResetEvent(false))
+        using (var cancelled = new ManualResetEvent(false))
+        using (var release = new ManualResetEvent(false))
+        using (var begin = new ManualResetEvent(false))
+        using (var stopped = new ManualResetEvent(false))
+        using (var disposed = new ManualResetEvent(false))
+        using (var probe = new QueueProbe())
+        {
+            int stale = 0, rejected = 0;
+            Exception stopError = null, disposeError = null;
+            Thread stopper = null, disposer = null;
+            try
+            {
+                probe.Queue.Enqueue(delegate(CancellationToken token)
+                {
+                    started.Set(); WaitWorker(token.WaitHandle); cancelled.Set(); WaitWorker(release); token.ThrowIfCancellationRequested();
+                }, false);
+                Wait(started, "concurrent fixture has active work");
+                probe.Queue.Enqueue(delegate { Interlocked.Increment(ref stale); }, false);
+                stopper = new Thread(delegate()
+                {
+                    try { WaitWorker(begin); for (int i = 0; i < 100; i++) probe.Queue.Stop(); }
+                    catch (Exception ex) { stopError = ex; }
+                    finally { stopped.Set(); }
+                });
+                disposer = new Thread(delegate()
+                {
+                    try { WaitWorker(begin); for (int i = 0; i < 100; i++) probe.Queue.Dispose(); }
+                    catch (Exception ex) { disposeError = ex; }
+                    finally { disposed.Set(); }
+                });
+                stopper.IsBackground = true; disposer.IsBackground = true;
+                stopper.Start(); disposer.Start(); begin.Set();
+                Wait(stopped, "concurrent Stop returns while active work unwinds");
+                Wait(disposed, "concurrent Dispose returns while active work unwinds");
+                Wait(cancelled, "concurrent stop and dispose cancel active work");
+                Assert(stopError == null && disposeError == null, "concurrent repeated Stop and Dispose do not throw");
+                Assert(!probe.Disposed.WaitOne(0), "concurrent disposal still waits for active work to exit");
+                probe.Queue.Enqueue(delegate { Interlocked.Increment(ref rejected); }, false);
+                probe.Queue.Enqueue(delegate { Interlocked.Increment(ref rejected); }, true);
+                release.Set(); Wait(probe.Disposed, "concurrent disposal completes after cancellation unwinds");
+                Assert(stale == 0 && rejected == 0 && probe.DisposeCount == 1, "concurrent disposal drops pending work, rejects replacements and disposes once");
+            }
+            finally
+            {
+                begin.Set(); release.Set();
+                if (stopper != null && stopper.IsAlive) Assert(stopper.Join(Timeout), "concurrent Stop thread exits");
+                if (disposer != null && disposer.IsAlive) Assert(disposer.Join(Timeout), "concurrent Dispose thread exits");
+            }
+        }
+    }
+
     private static void QueueErrors()
     {
         using (var finished = new ManualResetEvent(false))
@@ -475,204 +619,8 @@ internal static class SpeechTests
         }
     }
 
-    /// <summary>真实 HttpWebRequest/HttpListener 回环，独立 DTO 验证发送字段，不复用生产序列化类型。</summary>
-    private static void ClientRequests()
-    {
-        foreach (byte[] binary in new[] { Mp3(), Wave() })
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context) { Respond(context, 200, "application/octet-stream", binary); }))
-        {
-            var options = ValidOptions(server.Endpoint);
-            options.Model = "loopback-model"; options.Voice = "测试音色";
-            string input = "测试 \"quoted\" \\ slash\r\n" + char.ConvertFromUtf32(0x1F600);
-            byte[] result = AiSpeechClient.Synthesize(options, input, CancellationToken.None);
-            Wait(server.Arrived, "loopback receives request");
-            Assert(Equal(result, binary), "client returns MP3/WAV response bytes unchanged");
-            Assert(server.Count == 1 && server.Method == "POST", "client sends one POST");
-            Assert(server.Authorization == "Bearer " + options.ApiKey, "Authorization carries bearer credential");
-            Assert(server.ContentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase), "request uses JSON content type");
-            Assert(server.Accept.Contains("audio/mpeg") && server.Accept.Contains("audio/wav"), "request accepts MP3 and WAV");
-            using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(server.Body)))
-            {
-                var payload = (CapturedRequest)new DataContractJsonSerializer(typeof(CapturedRequest)).ReadObject(stream);
-                Assert(payload.Model == options.Model && payload.Input == input && payload.Voice == options.Voice, "actual JSON contains exact model, input and voice including escaped Unicode");
-            }
-            Assert(!server.Body.Contains(options.ApiKey), "credential never appears in JSON body");
-            using (var cancellation = new CancellationTokenSource())
-            {
-                cancellation.Cancel();
-                Throws<OperationCanceledException>(delegate { AiSpeechClient.Synthesize(options, input, cancellation.Token); }, "pre-cancelled synthesis rejected");
-            }
-            Assert(server.Count == 1, "pre-cancellation sends no request");
-            options.ApiKey = "bad\r\nInjected: value";
-            Throws<InvalidOperationException>(delegate { AiSpeechClient.Synthesize(options, input, CancellationToken.None); }, "invalid key rejected before request creation");
-            Assert(server.Count == 1, "invalid key sends no request");
-        }
-    }
-
-    private static void ClientErrors()
-    {
-        foreach (int status in new[] { 401, 429 })
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context) { Respond(context, status, "application/json", Encoding.UTF8.GetBytes("{\"error\":\"test only\"}")); }))
-        {
-            var options = ValidOptions(server.Endpoint);
-            var error = Throws<InvalidOperationException>(delegate { AiSpeechClient.Synthesize(options, "test", CancellationToken.None); }, "HTTP authentication or rate-limit error is not audio");
-            Assert(server.Count == 1 && !error.Message.Contains(options.ApiKey), "HTTP error is sanitized and not retried");
-            Assert(status == 401 ? error.Message.Contains("API Key") : error.Message.Contains("额度"), "HTTP 401 and 429 produce actionable distinct errors");
-        }
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context)
-        {
-            if (context.Request.Url.AbsolutePath == "/speech")
-            {
-                context.Response.RedirectLocation = new Uri(context.Request.Url, "/redirect-target").AbsoluteUri;
-                Respond(context, 302, "text/plain", new byte[0]);
-            }
-            else Respond(context, 200, "audio/mpeg", Mp3());
-        }))
-        {
-            var options = ValidOptions(server.Endpoint);
-            var error = Throws<InvalidOperationException>(delegate { AiSpeechClient.Synthesize(options, "test", CancellationToken.None); }, "redirect response rejected");
-            Assert(server.Count == 1 && error.Message.Contains("302"), "redirect never followed even to another loopback path");
-        }
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context)
-        { Respond(context, 200, "audio/mpeg", Encoding.UTF8.GetBytes("{\"url\":\"https://example.invalid/audio.mp3\"}")); }))
-        {
-            var options = ValidOptions(server.Endpoint);
-            Throws<InvalidOperationException>(delegate { AiSpeechClient.Synthesize(options, "test", CancellationToken.None); }, "JSON rejected despite audio MIME type");
-            Assert(server.Count == 1, "JSON audio link never requested");
-        }
-        using (var release = new ManualResetEvent(false))
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context)
-        {
-            context.Response.StatusCode = 200;
-            context.Response.ContentType = "audio/mpeg";
-            context.Response.ContentLength64 = (long)AiSpeechClient.MaximumAudioBytes + 1;
-            context.Response.OutputStream.WriteByte(0);
-            WaitWorker(release); context.Response.Abort();
-        }))
-        {
-            try
-            {
-                var options = ValidOptions(server.Endpoint);
-                var error = Throws<InvalidOperationException>(delegate { AiSpeechClient.Synthesize(options, "test", CancellationToken.None); }, "oversized declared response rejected before body allocation");
-                Assert(error.Message.Contains("大"), "oversized response reports size limit rather than a transport failure");
-            }
-            finally { release.Set(); }
-        }
-    }
-
-    /// <summary>官方 SSE 拼接多个音频块，要求明确的结束码；错误或截断不能当成成功。</summary>
-    private static void OfficialClient()
-    {
-        byte[] binary = Mp3();
-        string complete = ": heartbeat\r\n\r\n" + SseAudio(binary, 0, 3) + SseAudio(binary, 3, binary.Length - 3) + SseEnd;
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context)
-        { Respond(context, 200, "text/event-stream; charset=utf-8", Encoding.UTF8.GetBytes(complete)); }))
-        {
-            var options = ValidOptions(server.Endpoint); options.Provider = SpeechProvider.Volcengine;
-            options.Model = "seed-tts-2.0"; options.Voice = "official-test-speaker";
-            string input = "官方 SSE 测试 \"quote\"\n" + char.ConvertFromUtf32(0x1F600);
-            byte[] result = AiSpeechClient.Synthesize(options, input, CancellationToken.None);
-            Wait(server.Arrived, "official SSE server captures request");
-            Assert(Equal(result, binary), "official SSE joins independently base64-encoded audio chunks before validating audio");
-            Assert(server.Count == 1 && server.Method == "POST", "official client sends one POST");
-            Assert(server.ApiKey == options.ApiKey && string.IsNullOrEmpty(server.Authorization), "official authentication uses X-Api-Key, never bearer");
-            Assert(server.ResourceId == options.Model, "official X-Api-Resource-Id uses selected model/resource");
-            using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(server.Body)))
-            {
-                var payload = (CapturedOfficialRequest)new DataContractJsonSerializer(typeof(CapturedOfficialRequest)).ReadObject(stream);
-                Assert(payload.Parameters.Text == input && payload.Parameters.Speaker == options.Voice && payload.Parameters.Audio.Format == "mp3",
-                    "official JSON nests req_params.text, speaker and audio_params.format");
-            }
-            Assert(!server.Body.Contains(options.ApiKey), "official JSON never contains credential");
-        }
-        foreach (string invalid in new[] { SseAudio(binary, 0, binary.Length),
-            "data: {\"code\":45000000,\"message\":\"synthetic service failure\"}\n\n",
-            SseAudio(binary, 0, binary.Length) + "data: {\"code\":45000000,\"message\":\"synthetic partial failure\"}\n\n",
-            "data: not-json\n\n" + SseEnd, "data: {}\n\n" + SseEnd,
-            "data: {\"code\":0,\"data\":\"not-base64@@\"}\n\n" + SseEnd, SseEnd })
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context)
-        { Respond(context, 200, "text/event-stream", Encoding.UTF8.GetBytes(invalid)); }))
-        {
-            var options = ValidOptions(server.Endpoint); options.Provider = SpeechProvider.Volcengine;
-            var error = Throws<InvalidOperationException>(delegate { AiSpeechClient.Synthesize(options, "test", CancellationToken.None); },
-                "official missing terminal or error code rejects partial audio");
-            Assert(server.Count == 1 && !error.Message.Contains(options.ApiKey), "official failure is sanitized and not retried");
-        }
-    }
-
-    private const string SseEnd = "event: message\r\ndata: {\"code\":20000000}\r\n\r\n";
-    private static string SseAudio(byte[] bytes, int offset, int count)
-    { return "event: message\r\ndata: {\"code\":0,\"data\":\"" + Convert.ToBase64String(bytes, offset, count) + "\"}\r\n\r\n"; }
-
-    /// <summary>已发送响应头和部分音频后阻塞，取消必须中止实际响应读取，而非等待二十秒超时。</summary>
-    private static void ClientCancellation(SpeechProvider provider)
-    {
-        using (var bodyStarted = new ManualResetEvent(false))
-        using (var release = new ManualResetEvent(false))
-        using (var completed = new ManualResetEvent(false))
-        using (var cancellation = new CancellationTokenSource())
-        using (var server = new LoopbackServer(delegate(HttpListenerContext context)
-        {
-            byte[] audio = Mp3();
-            int prefixLength = 4;
-            if (provider == SpeechProvider.Volcengine)
-            {
-                string prefix = SseAudio(audio, 0, audio.Length);
-                audio = Encoding.UTF8.GetBytes(prefix + SseEnd); prefixLength = Encoding.UTF8.GetByteCount(prefix);
-            }
-            context.Response.StatusCode = 200; context.Response.ContentType = provider == SpeechProvider.Ai ? "audio/mpeg" : "text/event-stream";
-            context.Response.ContentLength64 = audio.Length;
-            context.Response.OutputStream.Write(audio, 0, prefixLength); context.Response.OutputStream.Flush();
-            bodyStarted.Set(); WaitWorker(release);
-            try { context.Response.OutputStream.Write(audio, prefixLength, audio.Length - prefixLength); context.Response.Close(); }
-            catch (IOException) { } catch (HttpListenerException) { }
-        }))
-        {
-            Exception failure = null;
-            var options = ValidOptions(server.Endpoint); options.Provider = provider;
-            var client = new Thread(delegate()
-            {
-                try { AiSpeechClient.Synthesize(options, "slow response", cancellation.Token); }
-                catch (Exception ex) { failure = ex; }
-                finally { completed.Set(); }
-            });
-            client.IsBackground = true; client.Start();
-            try
-            {
-                Wait(bodyStarted, "slow server flushes partial response");
-                var watch = Stopwatch.StartNew(); cancellation.Cancel();
-                Wait(completed, "cancellation aborts stalled response read");
-                Assert(failure is OperationCanceledException, "cancelled network read reports cancellation, not playback/network failure");
-                Assert(watch.ElapsedMilliseconds < Timeout && server.Count == 1, "slow response aborted promptly without retry");
-            }
-            finally { cancellation.Cancel(); release.Set(); client.Join(Timeout); }
-        }
-    }
-
-    private static SpeechOptions ValidOptions(string endpoint)
-    {
-        string secret = "speech-test-" + Guid.NewGuid().ToString("N"); Secrets.Add(secret);
-        return new SpeechOptions { Provider = SpeechProvider.Ai, Endpoint = endpoint, Model = "test-model", Voice = "test-voice", ApiKey = secret };
-    }
-
-    private static byte[] Mp3() { return new byte[] { 73, 68, 51, 3, 0, 0, 0, 0, 0, 0, 255, 251, 144, 0, 0, 0 }; }
-
-    private static byte[] Wave()
-    {
-        using (var memory = new MemoryStream())
-        {
-            using (var writer = new BinaryWriter(memory))
-            {
-                writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(38); writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-                writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(8000); writer.Write(16000);
-                writer.Write((short)2); writer.Write((short)16); writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(2); writer.Write((short)0);
-                writer.Flush(); return memory.ToArray();
-            }
-        }
-    }
-
-    private static string Repeat(string text, int count) { var result = new StringBuilder(); for (int i = 0; i < count; i++) result.Append(text); return result.ToString(); }
-    private static bool Equal(byte[] left, byte[] right) { if (left.Length != right.Length) return false; for (int i = 0; i < left.Length; i++) if (left[i] != right[i]) return false; return true; }
+    private static bool Equal(byte[] left, byte[] right)
+    { if (left.Length != right.Length) return false; for (int i = 0; i < left.Length; i++) if (left[i] != right[i]) return false; return true; }
     private static void Wait(WaitHandle handle, string message) { Assert(handle.WaitOne(Timeout), message); }
     private static void WaitWorker(WaitHandle handle) { if (!handle.WaitOne(Timeout)) throw new TimeoutException("Speech test synchronization timed out."); }
     private static void Assert(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); _checks++; }
@@ -681,52 +629,6 @@ internal static class SpeechTests
         try { action(); }
         catch (T error) { _checks++; return error; }
         throw new InvalidOperationException(message);
-    }
-
-    private static void Respond(HttpListenerContext context, int status, string contentType, byte[] bytes)
-    {
-        context.Response.StatusCode = status; context.Response.ContentType = contentType; context.Response.ContentLength64 = bytes.Length;
-        context.Response.OutputStream.Write(bytes, 0, bytes.Length); context.Response.Close();
-    }
-
-    [DataContract]
-    private sealed class CapturedRequest
-    {
-        [DataMember(Name = "model", IsRequired = true)] public string Model { get; set; }
-        [DataMember(Name = "input", IsRequired = true)] public string Input { get; set; }
-        [DataMember(Name = "voice", IsRequired = true)] public string Voice { get; set; }
-    }
-
-    [DataContract]
-    private sealed class CapturedOfficialRequest
-    {
-        [DataMember(Name = "req_params", IsRequired = true)] public CapturedOfficialParameters Parameters { get; set; }
-    }
-
-    [DataContract]
-    private sealed class CapturedOfficialParameters
-    {
-        [DataMember(Name = "text", IsRequired = true)] public string Text { get; set; }
-        [DataMember(Name = "speaker", IsRequired = true)] public string Speaker { get; set; }
-        [DataMember(Name = "audio_params", IsRequired = true)] public CapturedOfficialAudio Audio { get; set; }
-    }
-
-    [DataContract]
-    private sealed class CapturedOfficialAudio
-    {
-        [DataMember(Name = "format", IsRequired = true)] public string Format { get; set; }
-    }
-
-    private sealed class LocalOnlyRequests : IWebRequestCreate
-    {
-        private int _rejected;
-        public int Rejected { get { return Interlocked.CompareExchange(ref _rejected, 0, 0); } }
-        public WebRequest Create(Uri uri)
-        {
-            if (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback) return WebRequest.CreateDefault(uri);
-            Interlocked.Increment(ref _rejected);
-            throw new InvalidOperationException("Speech tests prohibit external network requests.");
-        }
     }
 
     private sealed class QueueProbe : IDisposable
@@ -747,63 +649,6 @@ internal static class SpeechTests
             Queue.Dispose(); Wait(Disposed, "queue cleanup completes");
             Assert(ErrorCount == ExpectErrors, "queue cancellation is not reported as an error");
             Disposed.Dispose();
-        }
-    }
-
-    private sealed class LoopbackServer : IDisposable
-    {
-        private readonly HttpListener _listener = new HttpListener();
-        private readonly Thread _thread;
-        private readonly Action<HttpListenerContext> _respond;
-        private volatile bool _stopping;
-        private Exception _error;
-        private int _count;
-        public readonly ManualResetEvent Arrived = new ManualResetEvent(false);
-        public readonly string Endpoint;
-        public string Method, Authorization, ApiKey, ResourceId, ContentType, Accept, Body;
-        public int Count { get { return Interlocked.CompareExchange(ref _count, 0, 0); } }
-        public LoopbackServer(Action<HttpListenerContext> respond)
-        {
-            var port = new TcpListener(IPAddress.Loopback, 0);
-            int number;
-            try { port.Start(); number = ((IPEndPoint)port.LocalEndpoint).Port; }
-            finally { port.Stop(); }
-            string prefix = "http://127.0.0.1:" + number + "/";
-            Endpoint = prefix + "speech"; _respond = respond;
-            _listener.Prefixes.Add(prefix); _listener.IgnoreWriteExceptions = true; _listener.Start();
-            _thread = new Thread(Run); _thread.IsBackground = true; _thread.Start();
-        }
-        private void Run()
-        {
-            try
-            {
-                while (!_stopping)
-                {
-                    var context = _listener.GetContext();
-                    int count = Interlocked.Increment(ref _count);
-                    using (var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8))
-                    {
-                        string body = reader.ReadToEnd();
-                        if (count == 1)
-                        {
-                            Method = context.Request.HttpMethod; Authorization = context.Request.Headers["Authorization"];
-                            ApiKey = context.Request.Headers["X-Api-Key"]; ResourceId = context.Request.Headers["X-Api-Resource-Id"];
-                            ContentType = context.Request.ContentType; Accept = context.Request.Headers["Accept"]; Body = body;
-                        }
-                    }
-                    Arrived.Set(); _respond(context);
-                }
-            }
-            catch (HttpListenerException ex) { if (!_stopping) _error = ex; }
-            catch (ObjectDisposedException ex) { if (!_stopping) _error = ex; }
-            catch (Exception ex) { _error = ex; }
-        }
-        public void Dispose()
-        {
-            _stopping = true; _listener.Close();
-            Assert(_thread.Join(Timeout), "loopback server stops");
-            Arrived.Dispose();
-            if (_error != null) throw new InvalidOperationException("Loopback speech fixture failed.", _error);
         }
     }
 }
