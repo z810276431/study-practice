@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Speech.Synthesis;
+using PracticeControls;
 using System.Windows.Forms;
 using PracticeUpdates;
 
@@ -23,7 +23,7 @@ namespace PracticeToolkit
 
     public sealed class ToolkitForm : Form
     {
-        private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
+        private PracticeSpeech _speech;
         private bool _speechOk;
         private Button _pinyinButton;
         private Button _arithmeticButton;
@@ -54,8 +54,7 @@ namespace PracticeToolkit
             };
             FormClosed += delegate
             {
-                try { _synth.SpeakAsyncCancelAll(); } catch { }
-                try { _synth.Dispose(); } catch { }
+                if (_speech != null) _speech.Dispose();
             };
         }
 
@@ -66,7 +65,7 @@ namespace PracticeToolkit
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 9,
+                RowCount = 10,
                 AutoScroll = true,
                 Padding = new Padding(24)
             };
@@ -150,7 +149,11 @@ namespace PracticeToolkit
             layout.Controls.Add(help, 0, 6);
             _updates = new UpdatePanel(AppDomain.CurrentDomain.BaseDirectory, new HttpUpdateTransport(), Say);
             layout.Controls.Add(_updates, 0, 7);
-            layout.Controls.Add(close, 0, 8);
+            var speechButton = new Button { Text = "语音设置 (&V)", AutoSize = true, AccessibleName = "语音设置，快捷键 Alt 加 V" };
+            speechButton.Click += delegate { SpeechSettingsForm.ShowSettings(this, _speech); _speechOk = _speech.Available; };
+            layout.Controls.Add(speechButton, 0, 8);
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(close, 0, 9);
             Controls.Add(layout);
             CancelButton = close;
         }
@@ -206,27 +209,8 @@ namespace PracticeToolkit
 
         private void InitSpeech()
         {
-            try
-            {
-                _synth.SetOutputToDefaultAudioDevice();
-                _synth.Volume = 100;
-                _synth.Rate = 0;
-                foreach (var voice in _synth.GetInstalledVoices())
-                {
-                    if (voice == null || voice.VoiceInfo == null || !voice.Enabled) continue;
-                    _speechOk = true;
-                    string culture = voice.VoiceInfo.Culture == null ? string.Empty : voice.VoiceInfo.Culture.Name;
-                    if (culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
-                    {
-                        try { _synth.SelectVoice(voice.VoiceInfo.Name); } catch { }
-                        break;
-                    }
-                }
-            }
-            catch
-            {
-                _speechOk = false;
-            }
+            _speech = new PracticeSpeech(this, delegate(string message) { UpdateStatus("状态：" + message); });
+            _speechOk = _speech.Available;
         }
 
         private void UpdateStatus(string status)
@@ -237,13 +221,7 @@ namespace PracticeToolkit
 
         private void Say(string text)
         {
-            if (!_speechOk || string.IsNullOrEmpty(text)) return;
-            try
-            {
-                _synth.SpeakAsyncCancelAll();
-                _synth.SpeakAsync(text);
-            }
-            catch { }
+            if (_speechOk && _speech != null) _speech.Say(text, true);
         }
     }
 }

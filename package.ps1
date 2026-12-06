@@ -33,7 +33,8 @@ if (Test-Path -LiteralPath $stage) {
 }
 [void](New-Item -ItemType Directory -Path $stage -Force)
 $payload = @('PracticeToolkit.exe', 'PinyinPractice.exe', 'ArithmeticPractice.exe', 'ScenarioMathPractice.exe',
-    'PracticeUpdater.exe', 'words.txt', '情景题库.txt', '题库来源.txt', 'README.txt', 'conf/README.txt')
+    'PracticeUpdater.exe', 'PracticeKokoro.exe', 'install-kokoro.cmd', 'install-kokoro.ps1', 'Kokoro-NOTICES.txt',
+    'words.txt', '情景题库.txt', '题库来源.txt', 'README.txt', 'conf/README.txt')
 if (Test-Path -LiteralPath (Join-Path $SourceRoot '词库模板.txt')) { $payload += '词库模板.txt' }
 $files = @()
 $uploads = @()

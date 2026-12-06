@@ -16,6 +16,10 @@ copy /y "%~dp0*.cs" "%TESTRUN%\" >nul
 if errorlevel 1 exit /b 1
 copy /y "%~dp0package.ps1" "%TESTRUN%\" >nul
 if errorlevel 1 exit /b 1
+copy /y "%~dp0install-kokoro.ps1" "%TESTRUN%\" >nul
+if errorlevel 1 exit /b 1
+copy /y "%~dp0install-kokoro.cmd" "%TESTRUN%\" >nul
+if errorlevel 1 exit /b 1
 copy /y "%~dp0release.ps1" "%TESTRUN%\" >nul
 if errorlevel 1 exit /b 1
 mkdir "%TESTRUN%\obj" "%TESTRUN%\conf"
@@ -69,10 +73,21 @@ if errorlevel 1 exit /b 1
 "%~dp0PersistenceTests.exe"
 if errorlevel 1 exit /b 1
 
-rem 更新测试使用假网络、隔离进程和逐文件故障注入，不发布真实版本。
 set "SPEECH="
 for /f "delims=" %%F in ('dir /b /s "%WINDIR%\Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_4.0.0.0__31bf3856ad364e35\System.Speech.dll" 2^>nul') do set "SPEECH=%%F"
 if not defined SPEECH for /f "delims=" %%F in ('dir /b /s "%WINDIR%\assembly\GAC_MSIL\System.Speech\3.0.0.0__31bf3856ad364e35\System.Speech.dll" 2^>nul') do set "SPEECH=%%F"
+if not defined SPEECH (
+  echo [ERROR] System.Speech.dll not found in GAC.
+  exit /b 1
+)
+
+rem 语音测试仅使用隔离配置、虚拟播放动作及 HTTP 回环，不发声、不访问外网。
+"%CSC%" /nologo /langversion:5 /target:exe /main:SpeechTests /out:"%~dp0SpeechTests.exe" /reference:System.dll /reference:System.Core.dll /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:"%SPEECH%" "%~dp0PracticeSettings.cs" "%~dp0PracticeSpeech.cs" "%~dp0KokoroSpeech.cs" "%~dp0SpeechSettingsForm.cs" "%~dp0tests\SpeechTests.cs"
+if errorlevel 1 exit /b 1
+"%~dp0SpeechTests.exe"
+if errorlevel 1 exit /b 1
+
+rem 更新测试使用假网络、隔离进程和逐文件故障注入，不发布真实版本。
 "%CSC%" /nologo /target:winexe /out:"%~dp0UpdateHold.exe" "%~dp0tests\UpdateHold.cs"
 if errorlevel 1 exit /b 1
 "%CSC%" /nologo /target:exe /main:UpdateTests /out:"%~dp0UpdateTests.exe" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Runtime.Serialization.dll /reference:"%SPEECH%" "%~dp0obj\VersionInfo.cs" "%~dp0UpdateCore.cs" "%~dp0UpdateBootstrap.cs" "%~dp0UpdateClient.cs" "%~dp0UpdatePanel.cs" "%~dp0PracticeUpdater.cs" "%~dp0tests\UpdateTests.cs"

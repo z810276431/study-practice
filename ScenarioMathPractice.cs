@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
-using System.Speech.Synthesis;
 using System.Text;
 using System.Windows.Forms;
 using PracticeControls;
@@ -395,7 +394,7 @@ namespace ScenarioMathPractice
 
     public sealed class ScenarioForm : Form
     {
-        private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
+        private PracticeSpeech _speech;
         private readonly ScenarioEngine _engine = new ScenarioEngine(new Random());
         private readonly List<ScenarioItem> _items = new List<ScenarioItem>();
         private readonly PracticeSettings _settings = new PracticeSettings("scenario");
@@ -435,7 +434,7 @@ namespace ScenarioMathPractice
             LoadBank(useStatus: false);
             KeyDown += ScenarioForm_KeyDown;
             Shown += delegate { NewProblem(true); try { _answerBox.Focus(); } catch { } };
-            FormClosed += delegate { try { _synth.SpeakAsyncCancelAll(); } catch { } try { _synth.Dispose(); } catch { } };
+            FormClosed += delegate { if (_speech != null) _speech.Dispose(); };
         }
 
         private void BuildUi()
@@ -493,6 +492,9 @@ namespace ScenarioMathPractice
             buttons.Controls.Add(importButton);
             buttons.Controls.Add(templateButton);
             buttons.Controls.Add(reloadButton);
+            var speechButton = new Button { Text = "语音设置 (&V)", AutoSize = true, AccessibleName = "语音设置，快捷键 Alt 加 V" };
+            speechButton.Click += delegate { SpeechSettingsForm.ShowSettings(this, _speech); _speechOk = _speech.Available; };
+            buttons.Controls.Add(speechButton);
 
             _statusLabel = new Label { AutoSize = true, Text = "状态：准备开始。", AccessibleName = "状态：准备开始。", Margin = new Padding(0, 2, 0, 8) };
             var help = new Label
@@ -544,18 +546,8 @@ namespace ScenarioMathPractice
 
         private void InitSpeech()
         {
-            try
-            {
-                _synth.SetOutputToDefaultAudioDevice(); _synth.Rate = 0; _synth.Volume = 100;
-                foreach (var voice in _synth.GetInstalledVoices())
-                {
-                    if (voice == null || voice.VoiceInfo == null || !voice.Enabled) continue;
-                    _speechOk = true;
-                    var culture = voice.VoiceInfo.Culture == null ? string.Empty : voice.VoiceInfo.Culture.Name;
-                    if (culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase)) { try { _synth.SelectVoice(voice.VoiceInfo.Name); } catch { } break; }
-                }
-            }
-            catch { _speechOk = false; }
+            _speech = new PracticeSpeech(this, delegate(string message) { UpdateStatus("状态：" + message, true); });
+            _speechOk = _speech.Available;
         }
 
         private static string BankPath
@@ -759,7 +751,7 @@ namespace ScenarioMathPractice
 
         private void AppendHistory(string text) { _historyBox.AppendText(DateTime.Now.ToString("HH:mm:ss") + "  " + text + "\r\n"); }
         private void UpdateStatus(string text, bool log) { _statusLabel.Text = text; _statusLabel.AccessibleName = text; if (log) AppendHistory(text.Replace("状态：", string.Empty)); }
-        private void Say(string text, bool flush) { if (!_speechOk || string.IsNullOrEmpty(text)) return; try { if (flush) _synth.SpeakAsyncCancelAll(); _synth.SpeakAsync(text); } catch { } }
+        private void Say(string text, bool flush) { if (_speechOk && _speech != null) _speech.Say(text, flush); }
 
         private void AnswerBox_KeyDown(object sender, KeyEventArgs e)
         {

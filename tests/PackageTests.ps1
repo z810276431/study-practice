@@ -22,8 +22,13 @@ $zip = [IO.Compression.ZipFile]::OpenRead($package.ZipPath)
 try {
     $entries = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
     if ($entries -notcontains 'update.json' -or $entries -notcontains 'PracticeUpdater.exe') { throw 'ZIP missing updater or baseline' }
-    if (@($entries | Where-Object { $_ -like '*.ini' -or $_ -like '*.cs' -or $_ -like '*.ps1' }).Count -gt 0) { throw 'ZIP contains personal settings or sources' }
-    $checks += 3
+    if (@($entries | Where-Object { $_ -like '*.ini' -or $_ -like '*.cs' -or ($_ -like '*.ps1' -and $_ -ne 'install-kokoro.ps1') }).Count -gt 0) { throw 'ZIP contains personal settings or sources' }
+    foreach ($required in @('PracticeKokoro.exe', 'install-kokoro.cmd', 'install-kokoro.ps1', 'Kokoro-NOTICES.txt')) {
+        if ($entries -notcontains $required) { throw "ZIP missing offline speech component: $required" }
+        $checks++
+    }
+    if (@($entries | Where-Object { $_ -like 'voices/*' -or $_ -like '*.onnx' -or $_ -like '*.bin' }).Count -gt 0) { throw 'ZIP must not embed downloaded speech models' }
+    $checks += 4
 }
 finally { $zip.Dispose() }
 # 修改一个隔离程序的版本后必须拒绝打包，避免 SkipBuild 发布错误版本。

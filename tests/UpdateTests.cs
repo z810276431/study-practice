@@ -1,4 +1,4 @@
-// 自动更新回归：假网络、独占测试目录和故障注入，不触碰用户配置或真实 Release。
+﻿// 自动更新回归：假网络、独占测试目录和故障注入，不触碰用户配置或真实 Release。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -40,6 +40,10 @@ internal static class UpdateTests
         Assert(UpdateVersion.Parse("v1.10.0") > UpdateVersion.Parse("1.9.9"), "versions compare numerically");
         foreach (string value in new[] { "1.0", "1.0.0.1", "1.0.0-beta", "../1.0.0", "65535.0.0" })
             Throws<InvalidDataException>(delegate { UpdateVersion.Parse(value); }, "reject unsupported version " + value);
+        foreach (string optional in new[] { "PracticeKokoro.exe", "install-kokoro.cmd", "install-kokoro.ps1", "Kokoro-NOTICES.txt" })
+            Assert(UpdatePaths.IsPayload(optional), "explicit offline helper payload allowed " + optional);
+        foreach (string unsupported in new[] { "other.ps1", "voices/kokoro/model/model.onnx", "conf/speech.ini" })
+            Assert(!UpdatePaths.IsPayload(unsupported), "model resources and unrelated scripts stay outside update payload " + unsupported);
         Assert(UpdateBootstrap.Quote("E:\\folder name\\") == "\"E:\\folder name\\\\\"", "Windows argument quoting preserves trailing slash");
         using (var fixture = new Fixture())
         {

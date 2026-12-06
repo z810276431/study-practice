@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Speech.Synthesis;
 using System.Windows.Forms;
 using PracticeControls;
 
@@ -166,7 +165,7 @@ namespace ArithmeticPractice
 
     public sealed class ArithmeticForm : Form
     {
-        private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
+        private PracticeSpeech _speech;
         private readonly ArithmeticEngine _engine = new ArithmeticEngine(new Random());
         private readonly PracticeSettings _settings = new PracticeSettings("arithmetic");
         private bool _speechOk;
@@ -206,7 +205,7 @@ namespace ArithmeticPractice
             InitSpeech();
             KeyDown += ArithmeticForm_KeyDown;
             Shown += delegate { NewProblem(true); try { _answerBox.Focus(); } catch { } };
-            FormClosed += delegate { try { _synth.SpeakAsyncCancelAll(); } catch { } try { _synth.Dispose(); } catch { } };
+            FormClosed += delegate { if (_speech != null) _speech.Dispose(); };
         }
 
         private void BuildUi()
@@ -247,6 +246,9 @@ namespace ArithmeticPractice
             _nextButton = new Button { Text = "换一题 (Ctrl+N)", AutoSize = true, AccessibleName = "换一题按钮" };
             _nextButton.Click += delegate { NewProblem(true); };
             buttons.Controls.Add(_replayButton); buttons.Controls.Add(_submitButton); buttons.Controls.Add(_nextButton);
+            var speechButton = new Button { Text = "语音设置 (&V)", AutoSize = true, AccessibleName = "语音设置，快捷键 Alt 加 V" };
+            speechButton.Click += delegate { SpeechSettingsForm.ShowSettings(this, _speech); _speechOk = _speech.Available; };
+            buttons.Controls.Add(speechButton);
 
             _statusLabel = new Label { AutoSize = true, Text = "状态：准备开始。", AccessibleName = "状态：准备开始。", Margin = new Padding(0, 2, 0, 8) };
             var help = new Label
@@ -279,18 +281,8 @@ namespace ArithmeticPractice
 
         private void InitSpeech()
         {
-            try
-            {
-                _synth.SetOutputToDefaultAudioDevice(); _synth.Rate = 0; _synth.Volume = 100;
-                foreach (var voice in _synth.GetInstalledVoices())
-                {
-                    if (voice == null || voice.VoiceInfo == null || !voice.Enabled) continue;
-                    _speechOk = true;
-                    var culture = voice.VoiceInfo.Culture == null ? string.Empty : voice.VoiceInfo.Culture.Name;
-                    if (culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase)) { try { _synth.SelectVoice(voice.VoiceInfo.Name); } catch { } break; }
-                }
-            }
-            catch { _speechOk = false; }
+            _speech = new PracticeSpeech(this, delegate(string message) { UpdateStatus("状态：" + message, true); });
+            _speechOk = _speech.Available;
         }
 
         // 出题与选项联动只读取已确认值，避免方向键预览改变当前练习。
@@ -408,7 +400,7 @@ namespace ArithmeticPractice
 
         private void AppendHistory(string text) { _historyBox.AppendText(DateTime.Now.ToString("HH:mm:ss") + "  " + text + "\r\n"); }
         private void UpdateStatus(string text, bool log) { _statusLabel.Text = text; _statusLabel.AccessibleName = text; if (log) AppendHistory(text.Replace("状态：", string.Empty)); }
-        private void Say(string text, bool flush) { if (!_speechOk || string.IsNullOrEmpty(text)) return; try { if (flush) _synth.SpeakAsyncCancelAll(); _synth.SpeakAsync(text); } catch { } }
+        private void Say(string text, bool flush) { if (_speechOk && _speech != null) _speech.Say(text, flush); }
 
         private void AnswerBox_KeyDown(object sender, KeyEventArgs e)
         {

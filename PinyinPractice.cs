@@ -7,7 +7,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using PracticeControls;
-using System.Speech.Synthesis;
 
 namespace PinyinPractice
 {
@@ -688,12 +687,11 @@ namespace PinyinPractice
     public sealed class MainForm : Form
     {
         private readonly PracticeSettings _settings = new PracticeSettings("pinyin");
-        private readonly SpeechSynthesizer _synth = new SpeechSynthesizer();
+        private PracticeSpeech _speech;
         private readonly List<WordItem> _words = new List<WordItem>();
         private readonly Random _rng = new Random();
 
         private bool _speechOk;
-        private bool _chineseVoice;
         private bool _randomOrder = true;
 
         private int _index;
@@ -734,8 +732,7 @@ namespace PinyinPractice
             Shown += MainForm_Shown;
             FormClosed += delegate
             {
-                try { _synth.SpeakAsyncCancelAll(); } catch { }
-                try { _synth.Dispose(); } catch { }
+                if (_speech != null) _speech.Dispose();
             };
         }
 
@@ -839,6 +836,9 @@ namespace PinyinPractice
 
             bankButtons.Controls.Add(_importButton);
             bankButtons.Controls.Add(_templateButton);
+            var speechButton = new Button { Text = "语音设置 (&V)", AutoSize = true, AccessibleName = "语音设置，快捷键 Alt 加 V" };
+            speechButton.Click += delegate { SpeechSettingsForm.ShowSettings(this, _speech); _speechOk = _speech.Available; };
+            bankButtons.Controls.Add(speechButton);
 
             _statusLabel = new Label
             {
@@ -902,33 +902,9 @@ namespace PinyinPractice
 
         private void InitSpeech()
         {
-            try
-            {
-                _synth.SetOutputToDefaultAudioDevice();
-                _synth.Rate = 0;
-                _synth.Volume = 100;
-
-                foreach (var v in _synth.GetInstalledVoices())
-                {
-                    if (v == null || v.VoiceInfo == null || !v.Enabled) continue;
-                    _speechOk = true;
-                    var culture = v.VoiceInfo.Culture != null ? v.VoiceInfo.Culture.Name : string.Empty;
-                    if (culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
-                    {
-                        try { _synth.SelectVoice(v.VoiceInfo.Name); } catch { }
-                        _chineseVoice = true;
-                    }
-                }
-
-                if (!_speechOk)
-                {
-                    _statusLabel.Text = "状态：未检测到可用的系统语音，仍可打字练习。";
-                }
-            }
-            catch
-            {
-                _speechOk = false;
-            }
+            _speech = new PracticeSpeech(this, delegate(string message) { UpdateStatus("状态：" + message, true); });
+            _speechOk = _speech.Available;
+            if (!_speechOk) _statusLabel.Text = "状态：未检测到可用的系统语音，可在语音设置中配置 AI 配音，仍可打字练习。";
         }
 
         private static string WordBankPath
@@ -1014,7 +990,7 @@ namespace PinyinPractice
         {
             if (_current == null) return string.Empty;
             // Prefer the Chinese voice reading the word itself (real pronunciation).
-            if (_chineseVoice) return _current.Speech;
+            if (_speech.HasChineseVoice) return _current.Speech;
             // No Chinese voice installed: fall back to the pinyin spelling.
             return _current.Pinyin;
         }
@@ -1036,16 +1012,7 @@ namespace PinyinPractice
 
         private void Say(string text, bool flush)
         {
-            if (!_speechOk || string.IsNullOrEmpty(text)) return;
-            try
-            {
-                if (flush) _synth.SpeakAsyncCancelAll();
-                _synth.SpeakAsync(text);
-            }
-            catch
-            {
-                // ignore speech failures
-            }
+            if (_speechOk && _speech != null) _speech.Say(text, flush);
         }
 
         private void ReplayWord()

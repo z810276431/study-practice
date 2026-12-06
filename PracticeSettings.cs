@@ -59,6 +59,13 @@ namespace PracticeControls
             return _values.TryGetValue(key, out value) && bool.TryParse(value, out result) ? result : fallback;
         }
 
+        /// <summary>文本字段保持原值；缺失时使用调用方提供的默认值。</summary>
+        public string GetString(string key, string fallback)
+        {
+            string value;
+            return _values.TryGetValue(key, out value) ? value : fallback;
+        }
+
         /// <summary>写入已经确认的业务值；枚举保存名称，便于用户查看和手工修改。</summary>
         public void Set(string key, object value)
         {
