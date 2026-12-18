@@ -57,7 +57,7 @@ Windows 离线语音
 自动更新
 --------
 请完整解压整合包，保留 PracticeUpdater.exe。
-启动器显示当前版本，每次启动后台检查一次 GitHub 的最新正式版；独立练习工具不会联网检查。
+启动器显示当前版本，每次启动后台检查一次 Gitee 的公开更新清单；Gitee 暂时不可用时回退到 GitHub 最新正式版。独立练习工具不会联网检查。
 也可按 Tab 移动到“检查更新”，或按 Alt+U 手动检查。检查失败不会影响离线练习。
 发现新版后显示版本号、可用键盘阅读的更新说明，以及“立即更新”和“稍后”按钮，不抢焦点。
 - Alt+I：确认下载新版，显示下载进度；Alt+C 可取消检查或下载。
@@ -105,7 +105,7 @@ Windows 离线语音
 一键发版
 --------
 双击 release.cmd（或在命令行运行），一条命令完成：
-编译 -> 测试 -> 打包与更新清单 -> 提交并推送 GitHub -> 草稿上传 -> 校验附件完整后公开 Release。
+编译 -> 测试 -> 打包与更新清单 -> 提交并推送 GitHub/Gitee -> 两端草稿上传 -> 校验附件完整后公开 Release。
 
 常用用法：
 
@@ -134,10 +134,12 @@ Windows 离线语音
 - 运行 build.cmd 与 test.cmd，任一失败立即中止，不会产生残缺发布
 - 打包 dist\PracticeToolkit-<版本>-win.zip，并计算 SHA256 写入 Release 说明
 - git add -A 后提交（没有变更则跳过）
-- 推送当前分支与版本标签
-- 创建或续传对应标签的草稿 Release，上传 ZIP、五个 exe、数据、说明和 update.json
+- 推送当前分支与版本标签到 GitHub 和 Gitee
+- 创建或续传对应标签的 GitHub/Gitee 草稿 Release，上传 ZIP、五个 exe、数据、说明和 update.json
 - 更新附件采用稳定英文名称，ZIP 内保留中文文件名；不上传个人 INI
-- 全部附件上传并核对名称、大小后才公开，已公开版本不能原地覆盖
+- 两端全部附件上传并核对名称、大小及 SHA256 后才公开，已公开版本不能原地覆盖
+- Gitee Release 完成后生成 `updates/latest.json`，客户端从 Gitee Raw 清单读取版本和公开附件直链
+- 双平台发布必须从 `main` 分支运行；若 Gitee 主线含有本地没有的提交，脚本会停止且不会强推覆盖
 
 仅本地打包验证可运行 powershell.exe -NoProfile -ExecutionPolicy Bypass -File package.ps1。
 此命令生成 dist 中的 ZIP、原始文件清单和更新附件，不读取凭据或进行提交、推送、发布。
@@ -148,7 +150,11 @@ GitHub 凭据：
 - 否则从 git credential 读取 github.com 的凭据
   （Windows 上通常由 Git Credential Manager 保存）
 
-注意：发版会真实推送提交与标签，并更新 GitHub 上的 Release。
+Gitee 凭据：
+- 设置 Windows 用户环境变量 `GITEE_TOKEN`，令牌需要仓库写入权限
+- 发布脚本使用该令牌同步 Gitee 代码、标签和 Release；客户端匿名读取公开清单和附件，不包含令牌
+
+注意：发版会真实推送提交与标签，并更新 GitHub 与 Gitee 上的 Release。运行前请确认 Gitee 仓库 `https://gitee.com/zhao-yuhai/study-practice` 已存在且令牌可写。
 建议先运行 release.cmd -DryRun 检查版本号和打包内容。
 
 拼音打字练习

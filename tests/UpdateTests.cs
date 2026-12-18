@@ -34,12 +34,23 @@ internal static class UpdateTests
         catch (Exception ex) { Console.Error.WriteLine("UPDATE TESTS: FAIL\n" + ex); return 1; }
     }
 
-    /// <summary>数字版本、完整清单与旧 Release 回退都通过假响应验证。</summary>
+    /// <summary>数字版本、Gitee 主源、GitHub 回退与旧 Release 兼容均由假响应验证。</summary>
     private static void Protocol()
     {
         Assert(UpdateVersion.Parse("v1.10.0") > UpdateVersion.Parse("1.9.9"), "versions compare numerically");
         foreach (string value in new[] { "1.0", "1.0.0.1", "1.0.0-beta", "../1.0.0", "65535.0.0" })
             Throws<InvalidDataException>(delegate { UpdateVersion.Parse(value); }, "reject unsupported version " + value);
+        var validateUrl = typeof(HttpUpdateTransport).GetMethod("ValidateUrl", BindingFlags.Static | BindingFlags.NonPublic);
+        foreach (string url in new[] {
+            UpdateClient.GiteeLatestUrl,
+            "https://raw.giteeusercontent.com/zhao-yuhai/study-practice/main/updates/latest.json",
+            "https://foruda.gitee.com/attachment/update.json",
+            "https://api.github.com/repos/test/releases/latest" })
+            validateUrl.Invoke(null, new object[] { url });
+        bool rejectedUrl = false;
+        try { validateUrl.Invoke(null, new object[] { "https://evil.example/update.json" }); }
+        catch (TargetInvocationException ex) { rejectedUrl = ex.InnerException is InvalidDataException; }
+        Assert(rejectedUrl, "update URL allowlist rejects unrelated hosts");
         foreach (string unsupported in new[] { "other.ps1", "voices/model.onnx", "conf/speech.ini", "PracticeKokoro.exe", "install-kokoro.ps1" })
             Assert(!UpdatePaths.IsPayload(unsupported), "model resources and unrelated scripts stay outside update payload " + unsupported);
         Assert(UpdateBootstrap.Quote("E:\\folder name\\") == "\"E:\\folder name\\\\\"", "Windows argument quoting preserves trailing slash");
@@ -47,20 +58,40 @@ internal static class UpdateTests
         {
             var transport = fixture.Transport();
             var client = new UpdateClient(transport);
+            transport.ErrorUrl = UpdateClient.GiteeLatestUrl;
+            Assert(client.Check("1.0.0", CancellationToken.None).Manifest.Version == "9.9.9", "GitHub fallback works when Gitee primary source is unavailable");
+            transport = fixture.Transport(); client = new UpdateClient(transport);
+            var newerGitee = fixture.Release(); newerGitee.Tag = "v10.0.0";
+            var newerManifest = new UpdateManifest { Schema=fixture.Next.Schema, Version="10.0.0", Files=fixture.Next.Files };
+            transport.Bytes[UpdateClient.GiteeLatestUrl] = Json(newerGitee);
+            transport.Bytes["https://github.com/test/update.json"] = Json(newerManifest);
+            foreach (var asset in newerGitee.Assets) if (asset.Name == "update.json") asset.Size = Json(newerManifest).Length;
+            Assert(client.Check("1.0.0", CancellationToken.None).Manifest.Version == "10.0.0", "Gitee primary source update is accepted");
+            transport = fixture.Transport(); client = new UpdateClient(transport);
+            var newerGithub = fixture.Release(); newerGithub.Tag = "v10.0.0";
+            transport.Bytes[UpdateClient.LatestUrl] = Json(newerGithub);
+            transport.Bytes["https://github.com/test/update.json"] = Json(newerManifest);
+            foreach (var asset in newerGithub.Assets) if (asset.Name == "update.json") asset.Size = Json(newerManifest).Length;
+            Assert(client.Check("1.0.0", CancellationToken.None).Manifest.Version == "10.0.0", "highest verified source version is selected");
+            transport = fixture.Transport(); client = new UpdateClient(transport);
             Assert(client.Check("9.9.9", CancellationToken.None) == null, "same version does not update");
             Assert(client.Check("10.0.0", CancellationToken.None) == null, "older release does not downgrade");
             Assert(client.Check("1.0.0", CancellationToken.None).Manifest.Version == "9.9.9", "new stable release returns verified manifest");
             var release = fixture.Release(); release.Prerelease = true;
+            transport.Bytes[UpdateClient.GiteeLatestUrl] = Json(release);
             transport.Bytes[UpdateClient.LatestUrl] = Json(release);
             Assert(client.Check("1.0.0", CancellationToken.None) == null, "prerelease ignored");
             release.Prerelease = false; release.Draft = true;
+            transport.Bytes[UpdateClient.GiteeLatestUrl] = Json(release);
             transport.Bytes[UpdateClient.LatestUrl] = Json(release);
             Assert(client.Check("1.0.0", CancellationToken.None) == null, "draft ignored");
             release.Draft = false; release.Assets.RemoveAt(release.Assets.Count - 1);
+            transport.Bytes[UpdateClient.GiteeLatestUrl] = Json(release);
             transport.Bytes[UpdateClient.LatestUrl] = Json(release);
             Throws<InvalidDataException>(delegate { client.Check("1.0.0", CancellationToken.None); }, "old release without manifest requires manual download");
             transport = fixture.Transport(); client = new UpdateClient(transport);
-            transport.Bytes["https://github.com/test/update.json"] = Encoding.UTF8.GetBytes("broken JSON");
+            transport.Bytes[UpdateClient.GiteeLatestUrl] = Encoding.UTF8.GetBytes("broken JSON");
+            transport.Bytes[UpdateClient.LatestUrl] = Encoding.UTF8.GetBytes("broken JSON");
             Throws<Exception>(delegate { client.Check("1.0.0", CancellationToken.None); }, "invalid JSON is not an update");
             var manifest = fixture.Next;
             manifest.Files.Add(manifest.Files[0]);
@@ -353,6 +384,7 @@ internal static class UpdateTests
         internal bool Block;
         internal bool BlockDownload;
         internal volatile bool DownloadStarted;
+        internal string ErrorUrl;
         internal Exception Error;
         internal Exception DownloadError;
         internal Action BeforeDownload;
@@ -362,6 +394,7 @@ internal static class UpdateTests
         {
             token.ThrowIfCancellationRequested();
             if (Block) { token.WaitHandle.WaitOne(5000); token.ThrowIfCancellationRequested(); throw new TimeoutException(); }
+            if (url == ErrorUrl) throw new WebException("injected source failure", WebExceptionStatus.ConnectFailure);
             if (Error != null) throw Error;
             return Bytes[url];
         }
@@ -429,6 +462,7 @@ internal static class UpdateTests
         {
             var transport = new FakeTransport();
             transport.Bytes[UpdateClient.LatestUrl] = Json(Release());
+            transport.Bytes[UpdateClient.GiteeLatestUrl] = Json(Release());
             transport.Bytes["https://github.com/test/update.json"] = Json(Next);
             for (int i = 0; i < Next.Files.Count; i++) transport.Bytes["https://github.com/test/" + Next.Files[i].Asset] = File.ReadAllBytes(At(".update/" + Stage + "/files/" + i));
             return transport;

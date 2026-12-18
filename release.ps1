@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    一键发版：编译 -> 测试 -> 打包 -> 提交并推送 GitHub -> 草稿上传完整后公开 Release。
+    一键发版：编译 -> 测试 -> 打包 -> 提交并推送 GitHub/Gitee -> 双平台草稿上传完整后公开 Release。
 
 .DESCRIPTION
     默认行为（不带参数）：
@@ -11,7 +11,7 @@
       4. 打包 dist\PracticeToolkit-<版本>-win.zip
       5. git add -A 并提交（无变更则跳过）
       6. 推送分支、创建并推送标签
-      7. 创建或续传草稿 Release，校验完整附件后公开，已公开版本不覆盖
+      7. 创建或续传 GitHub/Gitee 草稿 Release，校验完整附件后公开，已公开版本不覆盖
 
     GitHub 令牌优先取环境变量 GH_TOKEN / GITHUB_TOKEN，
     否则从 git credential 读取 github.com 的凭据（Windows 凭据管理器）。
@@ -71,6 +71,8 @@ Set-StrictMode -Version 2.0
 
 $script:Token = $null
 $script:Slug = $null
+$script:GiteeToken = $null
+$script:GiteeSlug = 'zhao-yuhai/study-practice'
 $script:StepNo = 0
 
 # ============================================================ 工具函数
@@ -146,6 +148,112 @@ function Invoke-GitHubApi {
     return Invoke-RestMethod -Method $Method -Uri $Uri -Headers $headers
 }
 
+function Invoke-GiteeApi {
+    param(
+        [ValidateSet('Get','Post','Patch','Delete')][string]$Method,
+        [string]$Uri,
+        [hashtable]$Form,
+        [switch]$AllowNotFound
+    )
+    $separator = if ($Uri.Contains('?')) { '&' } else { '?' }
+    $requestUri = $Uri + $separator + 'access_token=' + [uri]::EscapeDataString([string]$script:GiteeToken)
+    $request = @{ UseBasicParsing=$true; Method=$Method; Uri=$requestUri; Headers=@{ Accept='application/json'; 'User-Agent'='PracticeToolkit-release-script' } }
+    if ($null -ne $Form) { $request.Body = $Form; $request.ContentType = 'application/x-www-form-urlencoded' }
+    try { $response = Invoke-WebRequest @request }
+    catch {
+        $status = 0
+        if ($null -ne $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+        if ($AllowNotFound -and $status -eq 404) { return $null }
+        throw "Gitee API $Method $Uri 失败（HTTP $status）：$($_.Exception.Message)"
+    }
+    if ([string]::IsNullOrWhiteSpace($response.Content)) { return $null }
+    try { return ($response.Content | ConvertFrom-Json) }
+    catch { throw "Gitee API $Method $Uri 返回了无法解析的 JSON。" }
+}
+
+function Get-GiteeLatestRelease {
+    $base = 'https://gitee.com/api/v5/repos/' + $script:GiteeSlug + '/releases'
+    $best = $null
+    $bestVersion = $null
+    for ($page = 1; ; $page++) {
+        $releases = @(Invoke-GiteeApi -Method Get -Uri ($base + '?per_page=100&page=' + $page))
+        foreach ($release in $releases) {
+            if ($null -eq $release -or $release.prerelease -or [string]$release.tag_name -notmatch '^v?\d+\.\d+\.\d+$') { continue }
+            $version = [version](ConvertTo-VersionText $release.tag_name)
+            if ($null -eq $bestVersion -or $version -gt $bestVersion) { $best = $release; $bestVersion = $version }
+        }
+        if ($releases.Count -lt 100) { break }
+    }
+    return $best
+}
+
+function Invoke-GiteeUpload {
+    param([string]$Uri, [string]$Path, [string]$Name)
+    Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+    $separator = if ($Uri.Contains('?')) { '&' } else { '?' }
+    $requestUri = $Uri + $separator + 'access_token=' + [uri]::EscapeDataString([string]$script:GiteeToken)
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromMinutes(30)
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('PracticeToolkit-release-script')
+    $stream = [IO.File]::OpenRead($Path)
+    $fileContent = New-Object System.Net.Http.StreamContent -ArgumentList $stream
+    $multipart = New-Object System.Net.Http.MultipartFormDataContent
+    try {
+        $multipart.Add($fileContent, 'file', $Name)
+        $response = $client.PostAsync($requestUri, $multipart).GetAwaiter().GetResult()
+        $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if (-not $response.IsSuccessStatusCode) { throw "Gitee 附件上传失败（HTTP $([int]$response.StatusCode)）：$text" }
+        if ([string]::IsNullOrWhiteSpace($text)) { throw 'Gitee 附件上传返回空响应。' }
+        try { return ($text | ConvertFrom-Json) } catch { throw "Gitee 附件上传返回了无法解析的 JSON：$text" }
+    }
+    finally {
+        $multipart.Dispose(); $fileContent.Dispose(); $stream.Dispose(); $client.Dispose()
+    }
+}
+
+function Assert-GiteeRemote {
+    param([string]$ProjectRoot)
+    $expected = @(('https://gitee.com/' + $script:GiteeSlug + '.git'), ('https://gitee.com/' + $script:GiteeSlug))
+    $remoteNames = @(& git -C $ProjectRoot remote)
+    if ($remoteNames -notcontains 'gitee') { return }
+    $configured = @(& git -C $ProjectRoot remote get-url gitee 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $configured.Count -eq 0) { throw '无法读取已配置的 gitee 远端地址。' }
+    if ([string]$configured[0].TrimEnd('/') -notin $expected) { throw 'gitee 远端必须使用 HTTPS 并指向 https://gitee.com/zhao-yuhai/study-practice.git。' }
+}
+
+function Ensure-GiteeRemote {
+    param([string]$ProjectRoot)
+    Assert-GiteeRemote -ProjectRoot $ProjectRoot
+    $remoteNames = @(& git -C $ProjectRoot remote)
+    if ($remoteNames -notcontains 'gitee') {
+        & git -C $ProjectRoot remote add gitee ('https://gitee.com/' + $script:GiteeSlug + '.git')
+        if ($LASTEXITCODE -ne 0) { throw '无法添加 Gitee 远端。' }
+    }
+}
+
+function Invoke-GiteeGit {
+    param([string]$ProjectRoot, [string[]]$GitArguments)
+    $previous = @{ Prompt=$env:GIT_TERMINAL_PROMPT; AskPass=$env:GIT_ASKPASS; Token=$env:GITEE_TOKEN; Username=$env:GITEE_GIT_USERNAME }
+    $askpass = Join-Path $env:TEMP ('practice-gitee-askpass-' + [guid]::NewGuid().ToString('N') + '.cmd')
+    $script = "@echo off`r`necho %* | findstr /I /C:`"username`" >nul`r`nif not errorlevel 1 (echo %GITEE_GIT_USERNAME%) else (echo %GITEE_TOKEN%)`r`n"
+    [IO.File]::WriteAllText($askpass, $script, [Text.Encoding]::ASCII)
+    try {
+        $env:GIT_TERMINAL_PROMPT='0'; $env:GIT_ASKPASS=$askpass; $env:GITEE_TOKEN=$script:GiteeToken; $env:GITEE_GIT_USERNAME='zhao-yuhai'
+        $output = & git -C $ProjectRoot -c credential.helper= @GitArguments 2>&1
+        $code = $LASTEXITCODE
+    }
+    finally {
+        foreach ($key in @('Prompt','AskPass','Token','Username')) {
+            $name = switch ($key) { Prompt {'GIT_TERMINAL_PROMPT'} AskPass {'GIT_ASKPASS'} Token {'GITEE_TOKEN'} Username {'GITEE_GIT_USERNAME'} }
+            $value = $previous[$key]
+            if ($null -eq $value) { Remove-Item ('Env:' + $name) -ErrorAction SilentlyContinue } else { Set-Item ('Env:' + $name) -Value $value }
+        }
+        if (Test-Path -LiteralPath $askpass -PathType Leaf) { Remove-Item -LiteralPath $askpass -Force }
+    }
+    if ($code -ne 0) { throw ('Gitee Git 操作失败：git ' + ($GitArguments -join ' ') + '。') }
+    return $output
+}
+
 function Get-GitHubToken {
     if ($env:GH_TOKEN -and $env:GH_TOKEN.Trim()) { return $env:GH_TOKEN.Trim() }
     if ($env:GITHUB_TOKEN -and $env:GITHUB_TOKEN.Trim()) { return $env:GITHUB_TOKEN.Trim() }
@@ -168,6 +276,13 @@ function Get-GitHubToken {
         }
     }
     Fail '未找到 GitHub 凭据。请先运行 git credential approve，或设置环境变量 GH_TOKEN。'
+}
+
+function Get-GiteeToken {
+    if ($env:GITEE_TOKEN -and $env:GITEE_TOKEN.Trim()) { return $env:GITEE_TOKEN.Trim() }
+    $userToken = [Environment]::GetEnvironmentVariable('GITEE_TOKEN', 'User')
+    if ($userToken -and $userToken.Trim()) { return $userToken.Trim() }
+    Fail '未找到 Gitee 凭据。请设置 Windows 用户环境变量 GITEE_TOKEN（需要仓库写入权限）。'
 }
 
 function Get-RepoSlug {
@@ -259,6 +374,13 @@ function Assert-ReleaseVersion {
     }
 }
 
+function Assert-GiteeReleaseVersion {
+    param([string]$Version, [string]$Tag, $PublishedLatest)
+    # Only an exact same-tag retry may resume; published asset hashes are verified before the index is restored.
+    if ($null -ne $PublishedLatest -and $PublishedLatest.tag_name -ceq $Tag) { return }
+    Assert-ReleaseVersion -Version $Version -PublishedLatest $PublishedLatest
+}
+
 function Assert-ReleaseAssets {
     param([object[]]$Assets, [object[]]$Files)
     # 只有服务端已完整接收的唯一同名附件才算就绪；提供 digest 时一并核对。
@@ -342,6 +464,107 @@ function New-ReleaseNotes {
     return ($lines -join "`n")
 }
 
+function New-GiteeLatestIndex {
+    param([string]$Tag, [string]$Notes, [object[]]$Files, [string]$Repository)
+    $base = 'https://gitee.com/' + $Repository + '/releases/download/' + $Tag + '/'
+    $assets = @()
+    foreach ($file in $Files) {
+        $item = Get-Item -LiteralPath $file.Path -ErrorAction Stop
+        $assets += [ordered]@{
+            name = $file.Name
+            browser_download_url = $base + [uri]::EscapeDataString($file.Name)
+            size = [long]$item.Length
+        }
+    }
+    return ([ordered]@{ tag_name=$Tag; body=$Notes; draft=$false; prerelease=$false; assets=$assets } | ConvertTo-Json -Depth 6)
+}
+
+function Test-GiteeRemoteAsset {
+    param([string]$Tag, [string]$Name, [string]$Path, [long]$ExpectedSize, [string]$ExpectedHash)
+    $tempRoot = Join-Path $root 'obj\gitee-release-verification'
+    New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
+    $temp = Join-Path $tempRoot ([guid]::NewGuid().ToString('N') + '.download')
+    try {
+        $url = 'https://gitee.com/' + $script:GiteeSlug + '/releases/download/' + $Tag + '/' + [uri]::EscapeDataString($Name)
+        $null = Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $temp -TimeoutSec 1800
+        $item = Get-Item -LiteralPath $temp
+        return ($item.Length -eq $ExpectedSize -and (Get-Sha256 $temp) -eq $ExpectedHash)
+    }
+    finally {
+        if (Test-Path -LiteralPath $temp -PathType Leaf) { Remove-Item -LiteralPath $temp -Force }
+    }
+}
+
+function Get-GiteeAssetDisposition {
+    param([bool]$Draft, [object[]]$ExistingAssets, [long]$ExpectedSize, [bool]$ContentsMatch)
+    if ($ExistingAssets.Count -gt 1) { throw 'Gitee Release 存在重复同名附件。' }
+    if ($ExistingAssets.Count -eq 0) {
+        if (-not $Draft) { throw 'Gitee 已公开版本缺少附件，不会修改公开版本。' }
+        return 'Upload'
+    }
+    $sizeMatches = [long]$ExistingAssets[0].size -eq $ExpectedSize
+    if ($sizeMatches -and $ContentsMatch) { return 'Keep' }
+    if (-not $Draft) { throw 'Gitee 已公开附件内容不匹配，不会覆盖公开版本。' }
+    return 'Replace'
+}
+
+function Publish-GiteeRelease {
+    param([string]$Tag, [string]$Notes, [string]$TargetCommit, [object[]]$Files)
+    $base = 'https://gitee.com/api/v5/repos/' + $script:GiteeSlug
+    $release = Invoke-GiteeApi -Method Get -Uri ($base + '/releases/tags/' + [uri]::EscapeDataString($Tag)) -AllowNotFound
+    if ($null -eq $release) {
+        $release = Invoke-GiteeApi -Method Post -Uri ($base + '/releases') -Form @{
+            tag_name=$Tag; name=('学习练习小工具整合包 ' + $Tag); body=$Notes; target_commitish=$TargetCommit; prerelease='true'
+        }
+    }
+    if ($null -eq $release -or [long]$release.id -le 0 -or $release.tag_name -ne $Tag) { throw "Gitee Release $Tag 元数据不正确。" }
+    $releaseId = [long]$release.id
+    if ($release.prerelease) {
+        $release = Invoke-GiteeApi -Method Patch -Uri ($base + '/releases/' + $releaseId) -Form @{
+            tag_name=$Tag; name=('学习练习小工具整合包 ' + $Tag); body=$Notes; target_commitish=$TargetCommit; prerelease='true'
+        }
+        if ($null -eq $release -or $release.tag_name -ne $Tag -or -not $release.prerelease) { throw "无法更新 Gitee 草稿 $Tag。" }
+    }
+    $assetsUri = $base + '/releases/' + $releaseId + '/attach_files'
+    $assets = @(Invoke-GiteeApi -Method Get -Uri ($assetsUri + '?per_page=100'))
+    foreach ($file in $Files) {
+        $local = Get-Item -LiteralPath $file.Path -ErrorAction Stop
+        $hash = Get-Sha256 $file.Path
+        $matches = @($assets | Where-Object { $_.name -ceq $file.Name })
+        $contentsMatch = $false
+        if ($matches.Count -eq 1 -and [long]$matches[0].size -eq $local.Length) {
+            $contentsMatch = Test-GiteeRemoteAsset -Tag $Tag -Name $file.Name -Path $file.Path -ExpectedSize $local.Length -ExpectedHash $hash
+        }
+        $disposition = Get-GiteeAssetDisposition -Draft ([bool]$release.prerelease) -ExistingAssets $matches -ExpectedSize $local.Length -ContentsMatch $contentsMatch
+        if ($disposition -eq 'Keep') { continue }
+        if ($disposition -eq 'Replace') {
+            $attachmentId = [long]$matches[0].id
+            if ($attachmentId -le 0) { throw "无法安全删除 Gitee 草稿中的旧附件：$($file.Name)。" }
+            $null = Invoke-GiteeApi -Method Delete -Uri ($assetsUri + '/' + $attachmentId)
+            $assets = @(Invoke-GiteeApi -Method Get -Uri ($assetsUri + '?per_page=100'))
+            if (@($assets | Where-Object { $_.name -ceq $file.Name }).Count -ne 0) { throw "无法确认已删除 Gitee 草稿中的旧附件：$($file.Name)。" }
+        }
+        $uploaded = Invoke-GiteeUpload -Uri $assetsUri -Path $file.Path -Name $file.Name
+        if ($null -eq $uploaded -or [long]$uploaded.id -le 0 -or $uploaded.name -ne $file.Name -or [long]$uploaded.size -ne $local.Length) {
+            throw "Gitee 未确认附件上传：$($file.Name)。"
+        }
+        $assets = @(Invoke-GiteeApi -Method Get -Uri ($assetsUri + '?per_page=100'))
+        $matches = @($assets | Where-Object { $_.name -ceq $file.Name })
+        if ($matches.Count -ne 1) { throw "Gitee 上传后附件列表不一致：$($file.Name)。" }
+        if (-not (Test-GiteeRemoteAsset -Tag $Tag -Name $file.Name -Path $file.Path -ExpectedSize $local.Length -ExpectedHash $hash)) {
+            throw "Gitee 上传附件内容校验失败：$($file.Name)。"
+        }
+    }
+    if ($release.prerelease) {
+        $null = Invoke-GiteeApi -Method Patch -Uri ($base + '/releases/' + $releaseId) -Form @{
+            tag_name=$Tag; name=$release.name; body=$release.body; target_commitish=$release.target_commitish; prerelease='false'
+        }
+    }
+    $published = Invoke-GiteeApi -Method Get -Uri ($base + '/releases/' + $releaseId)
+    if ($published.tag_name -ne $Tag -or $published.prerelease) { throw "无法确认 Gitee Release $Tag 已正式公开。" }
+    return $published
+}
+
 # ============================================================ 主流程
 
 $root = $PSScriptRoot
@@ -356,6 +579,8 @@ try {
     if ((Invoke-GitQuiet rev-parse --is-inside-work-tree) -ne 0) {
         Fail "当前目录不是 git 仓库：$root"
     }
+    $sourceBranch = (@(Invoke-Git branch --show-current))[0].Trim()
+    if ($sourceBranch -ne 'main') { Fail '双平台发布与 Gitee 更新清单要求从 main 分支执行。' }
 
     # ---------- 1. 版本号与仓库
     Write-Step '确定版本与仓库'
@@ -377,16 +602,20 @@ try {
     if (-not $Message) { $Message = "Release $tag" }
 
     # ---------- 2. 凭据（dry run 也校验，提前暴露问题）
-    Write-Step '检查 GitHub 凭据'
+    Write-Step '检查 GitHub 与 Gitee 凭据'
     $script:Token = Get-GitHubToken
+    $script:GiteeToken = Get-GiteeToken
     try {
         $who = Invoke-GitHubApi -Method Get -Uri 'https://api.github.com/user'
         Write-Info "已认证为：$($who.login)"
         $repoInfo = Invoke-GitHubApi -Method Get -Uri "https://api.github.com/repos/$script:Slug"
         Write-Info "仓库可写检查：$($repoInfo.full_name)（私有：$($repoInfo.private)）"
+        $giteeInfo = Invoke-GiteeApi -Method Get -Uri ('https://gitee.com/api/v5/repos/' + $script:GiteeSlug)
+        Write-Info "Gitee 仓库可访问：$($giteeInfo.full_name)"
+        Assert-GiteeRemote -ProjectRoot $root
     }
     catch {
-        Fail "GitHub API 访问失败：$($_.Exception.Message)"
+        Fail "GitHub 或 Gitee API 访问失败：$($_.Exception.Message)"
     }
 
     # 在本地构建、提交和推送之前拒绝覆盖公开版本，Force 也不能绕过。
@@ -403,6 +632,8 @@ try {
         if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
     }
     Assert-ReleaseVersion -Version $Version -PublishedLatest $publishedLatest
+    $giteeLatest = Get-GiteeLatestRelease
+    Assert-GiteeReleaseVersion -Version $Version -Tag $tag -PublishedLatest $giteeLatest
     [IO.File]::WriteAllText((Join-Path $root 'version.txt'), ($Version + [Environment]::NewLine), (New-Object Text.UTF8Encoding($false)))
 
     # ---------- 3. 编译
@@ -441,6 +672,10 @@ try {
     $zipHash = $package.ZipHash
     Write-Info ("已生成 {0}（{1:N0} 字节）" -f $zipName, $zipSize)
     Write-Info "SHA256：$zipHash"
+    $notesBody = New-ReleaseNotes -Tag $tag -Notes $Notes -NotesFile $NotesFile -ZipName $zipName -Sha256 $zipHash
+    $uploadFiles = @(@{ Path = $zipPath; Name = $zipName })
+    foreach ($file in $package.Files) { $uploadFiles += @{ Path = $file.Path; Name = $file.Name } }
+    $uploadFiles += @{ Path = $package.ManifestPath; Name = 'update.json' }
 
     if ($DryRun) {
         Write-Step '预演结束'
@@ -448,7 +683,7 @@ try {
         Write-Host '已指定 -DryRun，未提交、未推送、未创建 Release。' -ForegroundColor Yellow
         Write-Host "计划提交：$Message" -ForegroundColor Yellow
         Write-Host "计划标签：$tag" -ForegroundColor Yellow
-        Write-Host "计划附件：$zipName、完整程序与数据附件、update.json；上传完整后才公开。" -ForegroundColor Yellow
+        Write-Host "计划附件：$zipName、完整程序与数据附件、update.json；GitHub/Gitee 两端上传完整后才公开。" -ForegroundColor Yellow
         exit 0
     }
 
@@ -480,10 +715,22 @@ try {
         $tagCommit = (@(Invoke-Git rev-list -n 1 $tag))[0].Trim()
         if ($tagCommit -ne $headCommit) {
             if (-not $Force) {
-                Fail "标签 $tag 已存在并指向 $tagCommit，不是当前提交。请换版本号，或加 -Force 强制移动。"
+                & git -C $root merge-base --is-ancestor $tagCommit $headCommit
+                if ($LASTEXITCODE -ne 0) { Fail "标签 $tag 已存在并指向 $tagCommit，不是当前提交。请换版本号，或加 -Force 强制移动。" }
+                $tagRangeFiles = @(Invoke-Git diff --name-only ($tagCommit + '..' + $headCommit))
+                if (@($tagRangeFiles | Where-Object { $_ -ne 'updates/latest.json' }).Count -gt 0) {
+                    Fail "标签 $tag 之后存在非更新清单改动，拒绝以相同版本续发。请递增版本号。"
+                }
+                $indexPath = Join-Path $root 'updates\latest.json'
+                if (-not (Test-Path -LiteralPath $indexPath -PathType Leaf)) { Fail "标签 $tag 之后的 HEAD 不同，但缺少更新清单；拒绝移动标签。" }
+                $existingIndex = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($existingIndex.tag_name -ne $tag) { Fail "当前更新清单并非 $tag，拒绝移动已有标签。" }
+                Write-Info '检测到先前已提交的同版本 Gitee 清单提交；保留不可变标签并续传。'
             }
-            Invoke-Git tag -f -a $tag -m "Release $tag" | Out-Null
-            Write-Info '已强制移动标签到当前提交。'
+            else {
+                Invoke-Git tag -f -a $tag -m "Release $tag" | Out-Null
+                Write-Info '已强制移动标签到当前提交。'
+            }
         }
         else {
             Write-Info '标签已指向当前提交。'
@@ -493,6 +740,30 @@ try {
         Invoke-Git tag -a $tag -m "Release $tag" | Out-Null
         Write-Info '已创建标签。'
     }
+
+    # 先验证 Gitee 的分支和标签，避免已知冲突时只推送到 GitHub。
+    Write-Step '检查并推送到 Gitee'
+    Ensure-GiteeRemote -ProjectRoot $root
+    $giteeBranch = @(Invoke-GiteeGit -ProjectRoot $root -GitArguments @('ls-remote','gitee',"refs/heads/$headBranch"))
+    if ($giteeBranch.Count -gt 0 -and [string]$giteeBranch[0].Trim()) {
+        $giteeHead = (([string]$giteeBranch[0]) -split '\s+')[0]
+        Invoke-GiteeGit -ProjectRoot $root -GitArguments @('fetch','gitee',$headBranch) | Out-Null
+        & git -C $root merge-base --is-ancestor $giteeHead $headCommit
+        if ($LASTEXITCODE -ne 0) { throw 'Gitee 主分支包含本地没有的提交，已停止发布；请先合并 Gitee 修改。' }
+    }
+    $localTagCommit = (@(Invoke-Git rev-parse ($tag + '^{}')))[0].Trim()
+    $remoteTagLines = @(Invoke-GiteeGit -ProjectRoot $root -GitArguments @('ls-remote','gitee',('refs/tags/' + $tag),('refs/tags/' + $tag + '^{}')))
+    $remoteTagCommit = $null
+    foreach ($line in $remoteTagLines) {
+        $columns = ([string]$line -split '\s+')
+        if ($columns.Count -ge 2 -and $columns[1] -eq ('refs/tags/' + $tag + '^{}')) { $remoteTagCommit = $columns[0]; break }
+        if ($columns.Count -ge 2 -and $columns[1] -eq ('refs/tags/' + $tag) -and -not $remoteTagCommit) { $remoteTagCommit = $columns[0] }
+    }
+    if ($remoteTagCommit -and $remoteTagCommit -ne $localTagCommit) { throw "Gitee 已有不同提交的标签 $tag，拒绝覆盖。" }
+
+    Invoke-GiteeGit -ProjectRoot $root -GitArguments @('push','gitee',("$headBranch`:$headBranch")) | Out-Null
+    if (-not $remoteTagCommit) { Invoke-GiteeGit -ProjectRoot $root -GitArguments @('push','gitee',("refs/tags/$tag")) | Out-Null }
+    Write-Info "已推送分支和标签到 Gitee（同提交既有标签保持不变）。"
 
     # ---------- 8. 推送
     Write-Step '推送到 GitHub'
@@ -516,7 +787,6 @@ try {
     }
     Assert-ReleaseDraft -Release $release -Tag $tag
 
-    $notesBody = New-ReleaseNotes -Tag $tag -Notes $Notes -NotesFile $NotesFile -ZipName $zipName -Sha256 $zipHash
     if (-not $release) {
         $payloadJson = @{
             tag_name         = $tag
@@ -542,10 +812,6 @@ try {
     }
 
     # 只替换未公开草稿的附件；所有用户文件始终不进入安装包和更新清单。
-    $uploadFiles = @(@{ Path = $zipPath; Name = $zipName })
-    foreach ($file in $package.Files) { $uploadFiles += @{ Path = $file.Path; Name = $file.Name } }
-    $uploadFiles += @{ Path = $package.ManifestPath; Name = 'update.json' }
-
     # 同名旧附件先删除，保证附件与本次构建一致。
     # 无附件时 API 可能返回空值、空数组或嵌套空数组，这里逐个校验对象类型，
     # 避免严格模式下访问不存在的 name 属性。
@@ -607,6 +873,26 @@ try {
     # 再查询一次服务端附件，全部就绪后才让客户端发现新版本。
     $verifiedAssets = @(Invoke-GitHubApi -Method Get -Uri "$base/releases/$($release.id)/assets")
     Assert-ReleaseAssets -Assets $verifiedAssets -Files $uploadFiles
+
+    # Gitee Release 完整后才提交公开清单，避免客户端先看到尚未可下载的版本。
+    Write-Step '创建或续传 Gitee Release 并生成更新清单'
+    $null = Publish-GiteeRelease -Tag $tag -Notes $notesBody -TargetCommit $headCommit -Files $uploadFiles
+    $indexPath = Join-Path $root 'updates\latest.json'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $indexPath) -Force | Out-Null
+    $indexText = New-GiteeLatestIndex -Tag $tag -Notes $notesBody -Files $uploadFiles -Repository $script:GiteeSlug
+    [IO.File]::WriteAllText($indexPath, ($indexText + "`n"), (New-Object Text.UTF8Encoding($false)))
+    & git add -- updates/latest.json
+    if ($LASTEXITCODE -ne 0) { throw '无法暂存 Gitee 更新清单。' }
+    $indexStaged = @(& git diff --cached --name-only -- updates/latest.json 2>$null)
+    if ($indexStaged.Count -gt 0) {
+        Invoke-Git commit -m ("Publish Gitee update index $tag") | Out-Null
+        Write-Info '已提交 Gitee 更新清单。'
+    }
+    Invoke-Git push origin ("$headBranch`:$headBranch") | Out-Null
+    Invoke-GiteeGit -ProjectRoot $root -GitArguments @('push','gitee',("$headBranch`:$headBranch")) | Out-Null
+    Write-Info 'Gitee 更新清单已同步到两端主分支。'
+
+    Write-Step '公开 GitHub Release'
     $publish = @{ draft=$false; prerelease=$false; make_latest='true' } | ConvertTo-Json
     $release = Invoke-GitHubApi -Method Patch -Uri "$base/releases/$($release.id)" -Body $publish
     Write-Info '全部附件校验完成，正式版本已公开。'

@@ -1,4 +1,4 @@
-// GitHub 正式版检查和有界下载。传输层可替换，测试不访问真实网络。
+﻿// GitHub/Gitee 正式版检查和有界下载。传输层可替换，测试不访问真实网络。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -10,7 +10,7 @@ using System.Threading;
 
 namespace PracticeUpdates
 {
-    /// <summary>GitHub 附件元数据，仅保留检查完整性所需字段。</summary>
+    /// <summary>发布附件元数据，仅保留检查完整性所需字段。</summary>
     [DataContract]
     internal sealed class ReleaseAsset
     {
@@ -19,7 +19,7 @@ namespace PracticeUpdates
         [DataMember(Name = "size")] internal long Size { get; set; }
     }
 
-    /// <summary>GitHub 正式版响应，不在客户端保存发布凭据。</summary>
+    /// <summary>GitHub API 或 Gitee 公开清单中的正式版响应，不在客户端保存发布凭据。</summary>
     [DataContract]
     internal sealed class ReleaseInfo
     {
@@ -53,8 +53,15 @@ namespace PracticeUpdates
         {
             Uri uri;
             if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || uri.Scheme != "https" || !uri.IsDefaultPort ||
-                !(uri.Host == "api.github.com" || uri.Host == "github.com" || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
+                !AllowedHost(uri.Host))
                 throw new InvalidDataException("更新下载地址不合法。");
+        }
+
+        private static bool AllowedHost(string host)
+        {
+            return host == "api.github.com" || host == "github.com" ||
+                host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+                host == "gitee.com" || host == "raw.giteeusercontent.com" || host == "foruda.gitee.com";
         }
 
         /// <summary>请求在后台线程执行，连接和读取均设置超时，取消时中断底层连接。</summary>
@@ -67,7 +74,7 @@ namespace PracticeUpdates
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.UserAgent = "PracticeToolkit-Updater/1";
-            request.Accept = "application/vnd.github+json, application/octet-stream";
+            request.Accept = "application/json, application/octet-stream";
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;
             request.AllowAutoRedirect = true;
@@ -119,17 +126,46 @@ namespace PracticeUpdates
     /// <summary>只由启动器使用；独立练习程序仅共用安装保护，不检查网络。</summary>
     internal sealed class UpdateClient
     {
+        /// <summary>Gitee 主更新清单，公开读取且不受 Release API 频率限制。</summary>
+        internal const string GiteeLatestUrl = "https://gitee.com/zhao-yuhai/study-practice/raw/main/updates/latest.json";
+        /// <summary>GitHub 兼容回退源，保留旧版和 Gitee 暂时不可用时的更新能力。</summary>
         internal const string LatestUrl = "https://api.github.com/repos/z810276431/study-practice/releases/latest";
         private readonly IUpdateTransport _transport;
 
         /// <summary>传输层注入用于离线测试和明确控制请求边界。</summary>
         internal UpdateClient(IUpdateTransport transport) { _transport = transport; }
 
-        /// <summary>先比较正式版本，再读取清单；无新版时不下载程序和题库。</summary>
+        /// <summary>同时检查 Gitee 主源和 GitHub 回退源，选择最高的正式版本。</summary>
         internal UpdateOffer Check(string currentVersion, CancellationToken token)
         {
+            UpdateOffer best = null;
+            Version bestVersion = null;
+            Exception lastError = null;
+            bool sourceSucceeded = false;
+            foreach (string source in new[] { GiteeLatestUrl, LatestUrl })
+            {
+                try
+                {
+                    UpdateOffer candidate = CheckSource(source, currentVersion, token);
+                    sourceSucceeded = true;
+                    if (candidate != null)
+                    {
+                        Version version = UpdateVersion.Parse(candidate.Manifest.Version);
+                        if (best == null || version > bestVersion) { best = candidate; bestVersion = version; }
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { lastError = ex; }
+            }
+            if (best != null) return best;
+            if (!sourceSucceeded && lastError != null) throw lastError;
+            return null;
+        }
+
+        private UpdateOffer CheckSource(string source, string currentVersion, CancellationToken token)
+        {
             ReleaseInfo release;
-            using (var stream = new MemoryStream(_transport.Read(LatestUrl, 1024 * 1024, token)))
+            using (var stream = new MemoryStream(_transport.Read(source, 1024 * 1024, token)))
                 release = (ReleaseInfo)new DataContractJsonSerializer(typeof(ReleaseInfo)).ReadObject(stream);
             if (release == null || release.Draft || release.Prerelease) return null;
             Version version = UpdateVersion.Parse(release.Tag);
