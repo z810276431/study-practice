@@ -148,6 +148,15 @@ function Invoke-GitHubApi {
     return Invoke-RestMethod -Method $Method -Uri $Uri -Headers $headers
 }
 
+function Get-GitHubReleaseByTag {
+    param([string]$BaseUri, [string]$Tag)
+    $releases = @(Invoke-GitHubApi -Method Get -Uri ($BaseUri + '/releases?per_page=100'))
+    $matches = @($releases | Where-Object { $_.tag_name -ceq $Tag })
+    if ($matches.Count -gt 1) { throw "GitHub 存在多个 $Tag Release，无法安全续传。" }
+    if ($matches.Count -eq 1) { return $matches[0] }
+    return $null
+}
+
 function Invoke-GiteeApi {
     param(
         [ValidateSet('Get','Post','Patch','Delete')][string]$Method,
@@ -390,7 +399,12 @@ function Assert-ReleaseAssets {
     param([object[]]$Assets, [object[]]$Files)
     # 只有服务端已完整接收的唯一同名附件才算就绪；提供 digest 时一并核对。
     foreach ($file in $Files) {
-        $matches = @($Assets | Where-Object { $_.name -ceq $file.Name -and $_.state -eq 'uploaded' })
+        $matches = [System.Collections.Generic.List[object]]::new()
+        foreach ($container in @($Assets)) {
+            foreach ($asset in @($container)) {
+                if ($null -ne $asset -and $asset.name -ceq $file.Name -and $asset.state -eq 'uploaded') { $matches.Add($asset) }
+            }
+        }
         if ($matches.Count -ne 1 -or [long]$matches[0].size -ne (Get-Item -LiteralPath $file.Path).Length) {
             throw "发布附件不完整：$($file.Name)，草稿将保持未公开。"
         }
@@ -625,11 +639,7 @@ try {
 
     # 在本地构建、提交和推送之前拒绝覆盖公开版本，Force 也不能绕过。
     $base = "https://api.github.com/repos/$script:Slug"
-    $existingRelease = $null
-    try { $existingRelease = Invoke-GitHubApi -Method Get -Uri "$base/releases/tags/$tag" }
-    catch {
-        if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
-    }
+    $existingRelease = Get-GitHubReleaseByTag -BaseUri $base -Tag $tag
     Assert-ReleaseDraft -Release $existingRelease -Tag $tag
     $publishedLatest = $null
     try { $publishedLatest = Invoke-GitHubApi -Method Get -Uri "$base/releases/latest" }
@@ -786,10 +796,8 @@ try {
     Write-Step '创建或续传 GitHub 草稿 Release'
     $release = $existingRelease
     # 提交、测试期间可能有其他发版者公开了版本，上传前必须再次确认。
-    try { $release = Invoke-GitHubApi -Method Get -Uri "$base/releases/tags/$tag" }
-    catch {
-        if ($null -eq $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
-    }
+    # 标签查询不会返回 draft Release，因此从已认证的分页列表中查找。
+    $release = Get-GitHubReleaseByTag -BaseUri $base -Tag $tag
     Assert-ReleaseDraft -Release $release -Tag $tag
 
     if (-not $release) {
