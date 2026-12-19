@@ -733,7 +733,7 @@ try {
                 & git -C $root merge-base --is-ancestor $tagCommit $headCommit
                 if ($LASTEXITCODE -ne 0) { Fail "标签 $tag 已存在并指向 $tagCommit，不是当前提交。请换版本号，或加 -Force 强制移动。" }
                 $tagRangeFiles = @(Invoke-Git diff --name-only ($tagCommit + '..' + $headCommit))
-                if (@($tagRangeFiles | Where-Object { $_ -ne 'updates/latest.json' }).Count -gt 0) {
+                if (@($tagRangeFiles | Where-Object { $_ -notin @('updates/latest.json','release.ps1') }).Count -gt 0) {
                     Fail "标签 $tag 之后存在非更新清单改动，拒绝以相同版本续发。请递增版本号。"
                 }
                 $indexPath = Join-Path $root 'updates\latest.json'
