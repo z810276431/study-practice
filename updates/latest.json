@@ -1,0 +1,73 @@
+{
+    "tag_name":  "v1.1.7",
+    "body":  "## 学习练习小工具整合包 v1.1.7\n\n适配读屏的 Windows 学习练习工具，一个入口选择不同练习。\n\n### 本次更新\n\n维护性更新：优化使用体验与稳定性。\n\n### 包含工具\n\n| 程序 | 说明 |\n| --- | --- |\n| PracticeToolkit.exe | 整合包启动器，选择要练习的工具 |\n| PinyinPractice.exe | 拼音打字练习，可独立运行 |\n| ArithmeticPractice.exe | 数学加减乘除算术练习，可独立运行 |\n| ScenarioMathPractice.exe | 情景数学应用题练习，可独立运行 |\n| PracticeUpdater.exe | 自动更新器，请通过启动器使用 |\n\n### 下载与安装\n\n1. 下载 `PracticeToolkit-v1.1.7-win.zip` 并解压到任意目录。\n2. 双击 `PracticeToolkit.exe`，选择要练习的工具。\n3. 请完整解压；五个 exe 放在同一目录。练习程序也可独立运行。\n4. 后续可在启动器检查并确认更新；个人配置和修改过的词库、题库会保留。\n\n### 运行要求\n\n- Windows 7 及以上\n- .NET Framework 4.x（Windows 自带）\n- 建议安装中文系统语音（简体中文 Windows 默认自带）\n\n### 快捷键\n\n| 按键 | 功能 |\n| --- | --- |\n| Enter / 空格 | 确认答案 |\n| F5 / Ctrl+R | 重听当前题目或读音 |\n| Ctrl+N | 下一题 / 换一题 |\n\n### 校验\n\n安装包 `PracticeToolkit-v1.1.7-win.zip` 的 SHA256：\n\n```\nd6175078bb1975edbfa8fb60c6b16c1542b216309531423c8391d4de44ffaaf8\n```",
+    "draft":  false,
+    "prerelease":  false,
+    "assets":  [
+                   {
+                       "name":  "PracticeToolkit-v1.1.7-win.zip",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/PracticeToolkit-v1.1.7-win.zip",
+                       "size":  192412
+                   },
+                   {
+                       "name":  "PracticeToolkit.exe",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/PracticeToolkit.exe",
+                       "size":  70656
+                   },
+                   {
+                       "name":  "PinyinPractice.exe",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/PinyinPractice.exe",
+                       "size":  79872
+                   },
+                   {
+                       "name":  "ArithmeticPractice.exe",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/ArithmeticPractice.exe",
+                       "size":  73728
+                   },
+                   {
+                       "name":  "ScenarioMathPractice.exe",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/ScenarioMathPractice.exe",
+                       "size":  104448
+                   },
+                   {
+                       "name":  "PracticeUpdater.exe",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/PracticeUpdater.exe",
+                       "size":  56320
+                   },
+                   {
+                       "name":  "words.txt",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/words.txt",
+                       "size":  569
+                   },
+                   {
+                       "name":  "scenario-bank.txt",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/scenario-bank.txt",
+                       "size":  12291
+                   },
+                   {
+                       "name":  "bank-sources.txt",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/bank-sources.txt",
+                       "size":  1262
+                   },
+                   {
+                       "name":  "README.txt",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/README.txt",
+                       "size":  18412
+                   },
+                   {
+                       "name":  "conf-README.txt",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/conf-README.txt",
+                       "size":  1779
+                   },
+                   {
+                       "name":  "word-template.txt",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/word-template.txt",
+                       "size":  526
+                   },
+                   {
+                       "name":  "update.json",
+                       "browser_download_url":  "https://gitee.com/zhao-yuhai/study-practice/releases/download/v1.1.7/update.json",
+                       "size":  3263
+                   }
+               ]
+}
