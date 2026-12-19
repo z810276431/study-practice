@@ -173,6 +173,8 @@ namespace ArithmeticPractice
         private int _questionNumber;
         private int _correctCount;
         private int _wrongCount;
+        private int _attemptedProblemCount;
+        private bool _currentProblemCounted;
 
         private ConfirmedComboBox _operationBox;
         private ConfirmedComboBox _levelBox;
@@ -186,6 +188,7 @@ namespace ArithmeticPractice
         private TextBox _answerBox;
         private TextBox _historyBox;
         private Button _replayButton;
+        private Button _statisticsButton;
         private Button _submitButton;
         private Button _nextButton;
 
@@ -235,17 +238,19 @@ namespace ArithmeticPractice
             _progressLabel = new Label { AutoSize = true, Text = "准备开始", AccessibleName = "练习进度", Margin = new Padding(0, 2, 0, 8) };
             _questionLabel = new Label { AutoSize = true, Text = "（等待出题）", Font = new Font(Font.FontFamily, 24F, FontStyle.Bold), ForeColor = Color.FromArgb(0, 90, 170), AccessibleName = "当前算术题", AccessibleDescription = "问号所在位置是需要回答的未知数。", Margin = new Padding(0, 0, 0, 10) };
             var answerPrompt = new Label { AutoSize = true, Text = "输入问号代表的整数，然后按 Enter 或空格确认：", AccessibleName = "答案输入提示：输入问号代表的整数。", Margin = new Padding(0, 4, 0, 4) };
-            _answerBox = new TextBox { Dock = DockStyle.Top, Font = new Font("Microsoft YaHei UI", 16F), ImeMode = ImeMode.Off, AccessibleName = "算术答案输入框", AccessibleDescription = "输入问号代表的整数，按回车或空格确认。按 F5 重听，输入和光标不会改变。", Margin = new Padding(0, 0, 0, 8) };
+            _answerBox = new TextBox { Dock = DockStyle.Top, Font = new Font("Microsoft YaHei UI", 16F), ImeMode = ImeMode.Off, AccessibleName = "算术答案输入框", AccessibleDescription = "输入问号代表的整数，按回车或空格确认。按 F5 重听，按 F1 播报统计，输入和光标不会改变。", Margin = new Padding(0, 0, 0, 8) };
             _answerBox.KeyDown += AnswerBox_KeyDown;
 
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = true, Margin = new Padding(0, 0, 0, 8) };
             _replayButton = new Button { Text = "重听题目 (F5)", AutoSize = true, AccessibleName = "重听题目按钮" };
             _replayButton.Click += delegate { ReplayProblem(); };
+            _statisticsButton = new Button { Text = "统计 (F1)", AutoSize = true, AccessibleName = "统计按钮，快捷键 F1", AccessibleDescription = "播报当前已作答的题目总数和错误次数。" };
+            _statisticsButton.Click += delegate { ShowStatistics(true); };
             _submitButton = new Button { Text = "确认 (Enter / 空格)", AutoSize = true, AccessibleName = "确认答案按钮" };
             _submitButton.Click += delegate { SubmitAnswer(); };
             _nextButton = new Button { Text = "换一题 (Ctrl+N)", AutoSize = true, AccessibleName = "换一题按钮" };
             _nextButton.Click += delegate { NewProblem(true); };
-            buttons.Controls.Add(_replayButton); buttons.Controls.Add(_submitButton); buttons.Controls.Add(_nextButton);
+            buttons.Controls.Add(_replayButton); buttons.Controls.Add(_statisticsButton); buttons.Controls.Add(_submitButton); buttons.Controls.Add(_nextButton);
             var speechButton = new Button { Text = "语音设置 (&V)", AutoSize = true, AccessibleName = "语音设置，快捷键 Alt 加 V" };
             speechButton.Click += delegate { SpeechSettingsForm.ShowSettings(this, _speech); _speechOk = _speech.Available; };
             buttons.Controls.Add(speechButton);
@@ -319,7 +324,7 @@ namespace ArithmeticPractice
             if (!e.Changed) { _answerBox.Focus(); return; }
             UpdateOperandCountState();
             UpdateRangeState();
-            _questionNumber = 0; _correctCount = 0; _wrongCount = 0; _historyBox.Clear(); NewProblem(true);
+            _questionNumber = 0; _correctCount = 0; _wrongCount = 0; _attemptedProblemCount = 0; _currentProblemCounted = false; _historyBox.Clear(); NewProblem(true);
             SaveSettings();
         }
 
@@ -348,6 +353,7 @@ namespace ArithmeticPractice
         private void NewProblem(bool speak)
         {
             _current = _engine.Next(SelectedOperation, SelectedRange, SelectedLevel, SelectedOperandCount);
+            _currentProblemCounted = false;
             _questionNumber++; _answerBox.Text = string.Empty;
             _questionLabel.Text = _current.DisplayText;
             _questionLabel.AccessibleName = "当前算术题：" + _current.SpeechText;
@@ -379,6 +385,15 @@ namespace ArithmeticPractice
             _answerBox.Focus(); _answerBox.Select(start, length);
         }
 
+        private void ShowStatistics(bool returnFocusToInput)
+        {
+            int start = _answerBox.SelectionStart, length = _answerBox.SelectionLength;
+            string message = "当前做题总数 " + _attemptedProblemCount + " 题，当前错误次数 " + _wrongCount + " 次。";
+            Say(message, true); UpdateStatus(message, false);
+            if (returnFocusToInput)
+                try { _answerBox.Focus(); _answerBox.Select(start, length); } catch { }
+        }
+
         private void SubmitAnswer()
         {
             if (_current == null) return;
@@ -388,6 +403,7 @@ namespace ArithmeticPractice
                 Say("请输入整数答案。", true); UpdateStatus("状态：请输入问号代表的整数，再按 Enter 或空格确认。", true);
                 try { _answerBox.Focus(); _answerBox.SelectAll(); } catch { } return;
             }
+            if (!_currentProblemCounted) { _attemptedProblemCount++; _currentProblemCounted = true; }
             string record = _current.DisplayText + "，回答 " + answer;
             if (answer == _current.Answer)
             {
@@ -411,6 +427,7 @@ namespace ArithmeticPractice
         private void ArithmeticForm_KeyDown(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.F5 || (e.Control && e.KeyCode == Keys.R)) { e.SuppressKeyPress = true; ReplayProblem(); }
+            else if (e.KeyCode == Keys.F1 && e.Modifiers == Keys.None) { e.SuppressKeyPress = true; ShowStatistics(false); }
             else if (e.Control && e.KeyCode == Keys.N) { e.SuppressKeyPress = true; NewProblem(true); }
             else if (e.Alt && e.KeyCode == Keys.D1) { e.SuppressKeyPress = true; CycleBox(_operationBox, "运算类型"); }
             else if (e.Alt && e.KeyCode == Keys.D2) { e.SuppressKeyPress = true; CycleBox(_levelBox, "级别"); }

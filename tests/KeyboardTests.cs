@@ -36,6 +36,9 @@ namespace PinyinPractice
 
                     var input = Field<TextBox>(form, "_inputBox");
                     var replay = Field<Button>(form, "_replayButton");
+                    var statistics = Field<Button>(form, "_statisticsButton");
+                    Assert(Field<int>(form, "_questionCount") == 0 && Field<int>(form, "_wrongCount") == 0,
+                        "statistics start at zero");
                     input.Focus();
                     input.Text = "nihao";
                     input.Select(2, 0);
@@ -59,11 +62,50 @@ namespace PinyinPractice
                     Assert(input.Focused && input.SelectionStart == 3 && input.SelectionLength == 0,
                         "replay button returns focus without selecting all");
 
+                    Reset(form, input, "wrong");
+                    KeyMessage(input, Keys.Enter);
+                    input.Text = "still wrong";
+                    KeyMessage(input, Keys.Enter);
+                    Assert(Field<int>(form, "_questionCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                        "multiple wrong answers count one question and each error");
+                    input.Text = "nihao";
+                    KeyMessage(input, Keys.Enter);
+                    Assert(Field<int>(form, "_questionCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                        "correct retry does not double-count the question or errors");
+
+                    input.Text = "x";
+                    input.Select(1, 0);
+                    int statisticsIndex = Field<int>(form, "_index");
+                    Assert(KeyMessage(input, Keys.F1), "F1 is consumed by the practice form");
+                    Assert(input.Focused && input.Text == "x" && input.SelectionStart == 1 &&
+                        Field<int>(form, "_index") == statisticsIndex, "F1 preserves input, caret, and current word");
+                    var status = Field<Label>(form, "_statusLabel");
+                    Assert(status.Text.Contains("当前做题总数 1 题，当前错误次数 2 次") && status.AccessibleName == status.Text,
+                        "F1 publishes statistics to accessible status");
+
+                    var randomOrder = Field<CheckBox>(form, "_randomCheck");
+                    randomOrder.Focus();
+                    Assert(KeyMessage(randomOrder, Keys.F1) && randomOrder.Focused,
+                        "F1 does not steal focus from other practice controls");
+
+                    input.Focus(); input.Select(0, 1);
+                    statistics.Focus();
+                    statistics.PerformClick();
+                    Assert(input.Focused && input.Text == "x" && input.SelectionStart == 0 && input.SelectionLength == 1 &&
+                        Field<int>(form, "_index") == statisticsIndex, "statistics button preserves selection and current word");
+
+                    foreach (Keys modifiers in new[] { Keys.Control, Keys.Alt, Keys.Shift })
+                    {
+                        var modifiedF1 = new KeyEventArgs(modifiers | Keys.F1);
+                        Call(form, "MainForm_KeyDown", input, modifiedF1);
+                        Assert(!modifiedF1.SuppressKeyPress, modifiers + "+F1 is not treated as statistics shortcut");
+                    }
+
                     foreach (Keys key in new[] { Keys.Enter, Keys.Space })
                     {
                         Reset(form, input, "nihao");
                         Assert(KeyMessage(input, key), key + " is consumed");
-                        Assert(Field<int>(form, "_index") == 1 && input.Text == string.Empty,
+                        Assert(Field<int>(form, "_index") == 1 && input.Text == string.Empty && Field<int>(form, "_questionCount") == 1,
                             key + " correct answer advances exactly once and clears input");
                         Assert(Field<TextBox>(form, "_statusLog").Text.Contains("正确"), key + " logs success");
                         Assert(input.Focused, key + " keeps practice focus");
@@ -72,15 +114,23 @@ namespace PinyinPractice
                         Assert(KeyMessage(input, key), key + " wrong answer is consumed");
                         Assert(Field<int>(form, "_index") == 0 && Field<int>(form, "_attempts") == 1,
                             key + " wrong answer stays on current word");
+                        Assert(Field<int>(form, "_questionCount") == 1 && Field<int>(form, "_wrongCount") == 1,
+                            key + " counts the answered question and wrong attempt");
                         Assert(input.Text == "wrong" && input.SelectionLength == input.Text.Length,
                             key + " retains existing retry selection behavior");
                         Assert(Field<TextBox>(form, "_statusLog").Text.Contains("错误"), key + " logs error");
 
                         Reset(form, input, string.Empty);
                         Assert(KeyMessage(input, key), key + " empty answer is consumed");
-                        Assert(Field<int>(form, "_index") == 0 && Field<int>(form, "_attempts") == 0 && input.Text.Length == 0,
+                        Assert(Field<int>(form, "_index") == 0 && Field<int>(form, "_attempts") == 0 && input.Text.Length == 0 &&
+                            Field<int>(form, "_questionCount") == 0 && Field<int>(form, "_wrongCount") == 0,
                             key + " empty answer neither advances nor inserts whitespace");
                     }
+
+                    Reset(form, input, string.Empty);
+                    Call(form, "SkipWord");
+                    Assert(Field<int>(form, "_questionCount") == 0 && Field<int>(form, "_wrongCount") == 0,
+                        "skipping an unanswered word does not affect statistics");
 
                     foreach (Keys modifiers in new[] { Keys.Control, Keys.Alt, Keys.Shift })
                     {
@@ -129,6 +179,8 @@ namespace PinyinPractice
         private static void Reset(MainForm form, TextBox input, string text)
         {
             SetField(form, "_index", 0);
+            SetField(form, "_questionCount", 0);
+            SetField(form, "_wrongCount", 0);
             Call(form, "ShowCurrentWord");
             Field<TextBox>(form, "_statusLog").Clear();
             input.Text = text;

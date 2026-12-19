@@ -25,9 +25,13 @@ internal static class ArithmeticKeyboardTests
                 SetField(form, "_speechOk", false);
                 form.Show();
                 Application.DoEvents();
+                Assert(Field<int>(form, "_attemptedProblemCount") == 0 && Field<int>(form, "_wrongCount") == 0,
+                    "arithmetic statistics start at zero");
 
                 var input = Field<TextBox>(form, "_answerBox");
                 var replay = Field<Button>(form, "_replayButton");
+                var statistics = Field<Button>(form, "_statisticsButton");
+                var status = Field<Label>(form, "_statusLabel");
                 var operation = Field<ComboBox>(form, "_operationBox");
                 var level = Field<ComboBox>(form, "_levelBox");
                 var operandCount = Field<ComboBox>(form, "_operandCountBox");
@@ -124,6 +128,90 @@ internal static class ArithmeticKeyboardTests
                 DropdownKeyboardChecks.Confirm(rangeBox, 1);
                 DropdownKeyboardChecks.Confirm(operandCount, 0);
                 Application.DoEvents();
+
+                Assert(Field<int>(form, "_attemptedProblemCount") == 0 && Field<int>(form, "_wrongCount") == 0,
+                    "confirmed settings start a fresh statistics session");
+
+                input.Text = "12345";
+                input.Select(1, 3);
+                problem = Field<ArithmeticProblem>(form, "_current");
+                int questionBeforeStatistics = Field<int>(form, "_questionNumber");
+                string statisticsText = "当前做题总数 0 题，当前错误次数 0 次。";
+                statistics.Focus();
+                statistics.PerformClick();
+                Application.DoEvents();
+                Assert(input.Focused && input.Text == "12345" && input.SelectionStart == 1 && input.SelectionLength == 3,
+                    "statistics button restores answer focus and selection");
+                Assert(ReferenceEquals(problem, Field<ArithmeticProblem>(form, "_current")) &&
+                    Field<int>(form, "_questionNumber") == questionBeforeStatistics,
+                    "statistics button does not change the current problem");
+                Assert(status.Text == statisticsText && status.AccessibleName == statisticsText,
+                    "statistics status and accessible name match without speech");
+
+                Assert(KeyMessage(input, Keys.F1), "plain F1 is consumed by arithmetic form");
+                Assert(input.Focused && input.Text == "12345" && input.SelectionStart == 1 && input.SelectionLength == 3 &&
+                    ReferenceEquals(problem, Field<ArithmeticProblem>(form, "_current")) &&
+                    Field<int>(form, "_questionNumber") == questionBeforeStatistics,
+                    "F1 preserves answer, selection and current problem");
+                Assert(status.Text == statisticsText && status.AccessibleName == statisticsText,
+                    "F1 status and accessible name match without speech");
+                level.Focus();
+                int selectedLevelBeforeStatistics = level.SelectedIndex;
+                Assert(KeyMessage(level, Keys.F1) && level.Focused && level.SelectedIndex == selectedLevelBeforeStatistics,
+                    "F1 does not steal focus from practice settings");
+                input.Focus();
+                foreach (Keys modifier in new[] { Keys.Control, Keys.Alt, Keys.Shift })
+                {
+                    var args = new KeyEventArgs(modifier | Keys.F1);
+                    Call(form, "ArithmeticForm_KeyDown", form, args);
+                    Assert(!args.SuppressKeyPress && status.Text == statisticsText &&
+                        ReferenceEquals(problem, Field<ArithmeticProblem>(form, "_current")) &&
+                        Field<int>(form, "_questionNumber") == questionBeforeStatistics,
+                        modifier + "+F1 does not trigger statistics");
+                }
+
+                problem = Field<ArithmeticProblem>(form, "_current");
+                input.Text = (problem.Answer + 1).ToString();
+                Call(form, "SubmitAnswer");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 1,
+                    "first valid wrong answer counts one problem and one error");
+                input.Text = (problem.Answer + 2).ToString();
+                Call(form, "SubmitAnswer");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                    "repeated wrong answer does not recount the problem");
+                input.Text = problem.Answer.ToString();
+                Call(form, "SubmitAnswer");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                    "correcting the same problem does not recount it");
+
+                problem = Field<ArithmeticProblem>(form, "_current");
+                int questionBeforeInvalid = Field<int>(form, "_questionNumber");
+                input.Text = string.Empty;
+                Call(form, "SubmitAnswer");
+                input.Text = "not-an-integer";
+                Call(form, "SubmitAnswer");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 2 &&
+                    Field<int>(form, "_questionNumber") == questionBeforeInvalid &&
+                    ReferenceEquals(problem, Field<ArithmeticProblem>(form, "_current")),
+                    "empty and invalid answers do not count or advance");
+                Call(form, "NewProblem", false);
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                    "skipping an unanswered problem does not count");
+
+                problem = Field<ArithmeticProblem>(form, "_current");
+                input.Text = (problem.Answer + 1).ToString();
+                Call(form, "SubmitAnswer");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 2 && Field<int>(form, "_wrongCount") == 3,
+                    "a valid answer on the next problem increments total once");
+                DropdownKeyboardChecks.Confirm(rangeBox, 2);
+                Application.DoEvents();
+                Assert(Field<int>(form, "_attemptedProblemCount") == 0 && Field<int>(form, "_wrongCount") == 0,
+                    "changing confirmed settings resets statistics");
+                problem = Field<ArithmeticProblem>(form, "_current");
+                input.Text = problem.Answer.ToString();
+                Call(form, "SubmitAnswer");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 0,
+                    "first valid correct answer counts its problem");
 
                 input.Text = "123";
                 input.Select(1, 0);

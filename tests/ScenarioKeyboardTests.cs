@@ -27,10 +27,12 @@ internal static class ScenarioKeyboardTests
 
                 var input = Field<TextBox>(form, "_answerBox");
                 var replay = Field<Button>(form, "_replayButton");
+                var statistics = Field<Button>(form, "_statisticsButton");
                 var category = Field<ComboBox>(form, "_categoryBox");
                 var level = Field<ComboBox>(form, "_levelBox");
                 var range = Field<ComboBox>(form, "_rangeBox");
                 var question = Field<Label>(form, "_questionLabel");
+                var status = Field<Label>(form, "_statusLabel");
 
                 Assert(category.Items.Count == 6 && category.SelectedIndex == 0, "category offers all, add, sub, mul, div and mixed");
                 Assert(level.Items.Count == 3 && level.SelectedIndex == 0, "level offers beginner, intermediate and advanced");
@@ -39,6 +41,88 @@ internal static class ScenarioKeyboardTests
                 // 初级题目应为单步情景（内置题库保证存在）。
                 Assert(question.Text != "（等待出题）" && question.Text.IndexOf('（') != 0, "first scenario problem is shown");
                 Assert(question.Text.IndexOf('{') < 0, "scenario text has placeholders filled");
+
+                // 统计按当前练习中首次有效提交过的不同题目计数，错误次数按每次有效错误提交累计。
+                Assert(Field<int>(form, "_attemptedProblemCount") == 0, "scenario statistics start at zero");
+                var trackedProblem = Field<ScenarioProblem>(form, "_current");
+                input.Text = (trackedProblem.Answer == 0 ? 1 : trackedProblem.Answer + 1).ToString();
+                Assert(KeyMessage(input, Keys.Enter), "first wrong scenario answer is consumed");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 1,
+                    "first valid wrong answer counts one problem and one error");
+                input.Text = (trackedProblem.Answer == 0 ? 1 : trackedProblem.Answer + 1).ToString();
+                Assert(KeyMessage(input, Keys.Enter), "repeated wrong scenario answer is consumed");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                    "repeated wrong answer adds an error but not another problem");
+                input.Text = trackedProblem.Answer.ToString();
+                Assert(KeyMessage(input, Keys.Enter), "correct retry for scenario answer is consumed");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 1 && Field<int>(form, "_wrongCount") == 2,
+                    "correct retry does not duplicate the problem count");
+
+                var nextProblem = Field<ScenarioProblem>(form, "_current");
+                input.Text = (nextProblem.Answer == 0 ? 1 : nextProblem.Answer + 1).ToString();
+                Assert(KeyMessage(input, Keys.Enter), "next scenario wrong answer is consumed");
+                Assert(Field<int>(form, "_attemptedProblemCount") == 2 && Field<int>(form, "_wrongCount") == 3,
+                    "next problem increases total count");
+                int attemptedBeforeInvalid = Field<int>(form, "_attemptedProblemCount");
+                int wrongBeforeInvalid = Field<int>(form, "_wrongCount");
+                foreach (string invalid in new[] { string.Empty, "not-an-integer" })
+                {
+                    input.Text = invalid;
+                    Assert(KeyMessage(input, Keys.Enter), "invalid scenario answer is consumed");
+                }
+                Assert(Field<int>(form, "_attemptedProblemCount") == attemptedBeforeInvalid && Field<int>(form, "_wrongCount") == wrongBeforeInvalid,
+                    "empty and invalid answers do not count");
+                Call(form, "NewProblem", true);
+                Assert(Field<int>(form, "_attemptedProblemCount") == attemptedBeforeInvalid,
+                    "skipping a scenario problem does not count");
+
+                // 统计按钮和纯 F1 不换题、不提交、不改输入，并让状态文本可访问。
+                string questionBeforeStatistics = question.Text;
+                input.Text = "1234";
+                input.Select(2, 1);
+                string expectedStatistics = "当前做题总数 " + attemptedBeforeInvalid + " 题，当前错误次数 " + wrongBeforeInvalid + " 次。";
+                statistics.PerformClick();
+                Assert(input.Focused && input.Text == "1234" && input.SelectionStart == 2 && input.SelectionLength == 1,
+                    "scenario statistics button preserves answer selection");
+                Assert(Field<ScenarioProblem>(form, "_current") != null && question.Text == questionBeforeStatistics,
+                    "scenario statistics button keeps current problem");
+                Assert(status.Text == expectedStatistics && status.AccessibleName == expectedStatistics,
+                    "scenario statistics status is accessible without speech");
+                input.Select(1, 2);
+                Assert(KeyMessage(input, Keys.F1), "plain F1 is consumed by scenario form");
+                Assert(input.Text == "1234" && input.SelectionStart == 1 && input.SelectionLength == 2 &&
+                    status.Text == expectedStatistics && status.AccessibleName == expectedStatistics,
+                    "scenario F1 preserves answer selection and accessible status");
+                category.Focus();
+                int categoryBeforeStatistics = category.SelectedIndex;
+                Assert(KeyMessage(category, Keys.F1) && category.Focused && category.SelectedIndex == categoryBeforeStatistics,
+                    "scenario F1 does not steal focus from settings");
+                input.Focus(); input.Text = "1234"; input.Select(1, 2);
+                var modifiedF1 = new KeyEventArgs(Keys.Control | Keys.F1);
+                Call(form, "ScenarioForm_KeyDown", form, modifiedF1);
+                Assert(!modifiedF1.SuppressKeyPress && input.Text == "1234" && input.SelectionStart == 1 && input.SelectionLength == 2,
+                    "modified F1 does not trigger scenario statistics");
+
+                // 普通重新加载保留已有计数；设置确认改变会同步清零。
+                Call(form, "LoadBank", true);
+                Call(form, "NewProblem", true);
+                Assert(Field<int>(form, "_attemptedProblemCount") == attemptedBeforeInvalid && Field<int>(form, "_wrongCount") == wrongBeforeInvalid,
+                    "ordinary scenario reload preserves statistics");
+                DropdownKeyboardChecks.Confirm(category, 1);
+                Application.DoEvents();
+                Assert(Field<int>(form, "_attemptedProblemCount") == 0 && Field<int>(form, "_wrongCount") == 0,
+                    "scenario setting change resets statistics");
+
+                // 内置题库的混合初级没有模板，统计在无题状态也应可用。
+                DropdownKeyboardChecks.Confirm(category, 5);
+                DropdownKeyboardChecks.Confirm(level, 0);
+                Application.DoEvents();
+                Assert(Field<ScenarioProblem>(form, "_current") == null, "scenario can enter no-problem state");
+                Call(form, "ShowStatistics", false);
+                Assert(status.Text == "当前做题总数 0 题，当前错误次数 0 次。" && status.AccessibleName == status.Text,
+                    "scenario statistics is safe with no available problem");
+                DropdownKeyboardChecks.Confirm(category, 0);
+                Application.DoEvents();
 
                 // 切换级别与类别仍能出题。
                 DropdownKeyboardChecks.Confirm(level, 1);

@@ -696,6 +696,8 @@ namespace PinyinPractice
 
         private int _index;
         private int _attempts;
+        private int _questionCount;
+        private int _wrongCount;
         private WordItem _current;
 
         private Label _wordLabel;
@@ -709,6 +711,7 @@ namespace PinyinPractice
         private Button _skipButton;
         private Button _importButton;
         private Button _templateButton;
+        private Button _statisticsButton;
 
         public MainForm()
         {
@@ -720,7 +723,7 @@ namespace PinyinPractice
             AutoScaleMode = AutoScaleMode.Dpi;
             KeyPreview = true;
             AccessibleName = "拼音打字练习";
-            AccessibleDescription = "听读音，输入拼音，按回车或空格确认的拼音打字练习程序。";
+            AccessibleDescription = "听读音，输入拼音，按回车或空格确认的拼音打字练习程序。按 F1 播报当前做题总数和错误次数。";
 
             BuildUi();
             _randomCheck.Checked = _settings.GetBoolean("randomOrder", true);
@@ -815,9 +818,13 @@ namespace PinyinPractice
             _skipButton = new Button { Text = "跳过 (Ctrl+N)", AutoSize = true, AccessibleName = "跳过当前词语按钮" };
             _skipButton.Click += delegate { SkipWord(); };
 
+            _statisticsButton = new Button { Text = "统计 (F1)", AutoSize = true, AccessibleName = "统计按钮，快捷键 F1", AccessibleDescription = "播报当前已作答的不同题目总数和错误次数；不改变当前题目和输入。" };
+            _statisticsButton.Click += delegate { ReportStatistics(true); };
+
             buttons.Controls.Add(_replayButton);
             buttons.Controls.Add(_submitButton);
             buttons.Controls.Add(_skipButton);
+            buttons.Controls.Add(_statisticsButton);
 
             var bankButtons = new FlowLayoutPanel
             {
@@ -881,7 +888,7 @@ namespace PinyinPractice
             {
                 Dock = DockStyle.Fill,
                 AutoSize = false,
-                Text = "快捷键：Enter 或空格确认；F5 或 Ctrl+R 重播读音（保留输入和光标）；Ctrl+N 跳过；Ctrl+I 导入词库；Ctrl+T 导出词库模板。\r\n词库文件 words.txt 与程序放在同一目录，每行格式：汉字|拼音（拼音可带声调、可用空格分隔；可再加第三个字段指定朗读文本）。",
+                Text = "快捷键：Enter 或空格确认；F1 播报当前做题总数和错误次数；F5 或 Ctrl+R 重播读音（保留输入和光标）；Ctrl+N 跳过；Ctrl+I 导入词库；Ctrl+T 导出词库模板。\r\n词库文件 words.txt 与程序放在同一目录，每行格式：汉字|拼音（拼音可带声调、可用空格分隔；可再加第三个字段指定朗读文本）。",
                 AccessibleName = "帮助",
                 Margin = new Padding(0, 0, 0, 0)
             };
@@ -981,6 +988,8 @@ namespace PinyinPractice
             if (_words.Count == 0) return;
             _index = 0;
             _attempts = 0;
+            _questionCount = 0;
+            _wrongCount = 0;
             ShowCurrentWord();
             Say("请听读音。" + WordSpeech(), true);
             try { _inputBox.Focus(); } catch { }
@@ -1028,6 +1037,20 @@ namespace PinyinPractice
             _inputBox.Select(selectionStart, selectionLength);
         }
 
+        private void ReportStatistics(bool returnFocusToInput)
+        {
+            string message = "当前做题总数 " + _questionCount + " 题，当前错误次数 " + _wrongCount + " 次。";
+            int selectionStart = _inputBox.SelectionStart;
+            int selectionLength = _inputBox.SelectionLength;
+            Say(message, true);
+            UpdateStatus("状态：" + message, false);
+            if (returnFocusToInput)
+            {
+                _inputBox.Focus();
+                _inputBox.Select(selectionStart, selectionLength);
+            }
+        }
+
         private void SubmitAnswer()
         {
             if (_current == null) return;
@@ -1040,6 +1063,8 @@ namespace PinyinPractice
                 try { _inputBox.Focus(); } catch { }
                 return;
             }
+
+            if (_attempts == 0) _questionCount++;
 
             if (PinyinText.Matches(input, _current))
             {
@@ -1061,6 +1086,7 @@ namespace PinyinPractice
             }
 
             _attempts++;
+            _wrongCount++;
             if (_attempts == 1)
             {
                 UpdateStatus("状态：错误，请重新输入。按 F5 可重播读音。", true);
@@ -1211,7 +1237,12 @@ namespace PinyinPractice
 
         private void MainForm_KeyDown(object sender, KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.F5 || (e.Control && e.KeyCode == Keys.R))
+            if (e.KeyCode == Keys.F1 && e.Modifiers == Keys.None)
+            {
+                e.SuppressKeyPress = true;
+                ReportStatistics(false);
+            }
+            else if (e.KeyCode == Keys.F5 || (e.Control && e.KeyCode == Keys.R))
             {
                 e.SuppressKeyPress = true;
                 ReplayWord();
