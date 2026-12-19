@@ -736,11 +736,14 @@ try {
                 if (@($tagRangeFiles | Where-Object { $_ -notin @('updates/latest.json','release.ps1') }).Count -gt 0) {
                     Fail "标签 $tag 之后存在非更新清单改动，拒绝以相同版本续发。请递增版本号。"
                 }
-                $indexPath = Join-Path $root 'updates\latest.json'
-                if (-not (Test-Path -LiteralPath $indexPath -PathType Leaf)) { Fail "标签 $tag 之后的 HEAD 不同，但缺少更新清单；拒绝移动标签。" }
-                $existingIndex = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($existingIndex.tag_name -ne $tag) { Fail "当前更新清单并非 $tag，拒绝移动已有标签。" }
-                Write-Info '检测到先前已提交的同版本 Gitee 清单提交；保留不可变标签并续传。'
+                if ($tagRangeFiles -contains 'updates/latest.json') {
+                    $indexPath = Join-Path $root 'updates\latest.json'
+                    if (-not (Test-Path -LiteralPath $indexPath -PathType Leaf)) { Fail "标签 $tag 之后的 HEAD 不同，但缺少更新清单；拒绝移动标签。" }
+                    $existingIndex = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($existingIndex.tag_name -ne $tag) { Fail "当前更新清单并非 $tag，拒绝移动已有标签。" }
+                    Write-Info '检测到先前已提交的同版本 Gitee 清单提交；保留不可变标签并续传。'
+                }
+                else { Write-Info '检测到仅发布工具的同版本修复提交；保留不可变标签并续传。' }
             }
             else {
                 Invoke-Git tag -f -a $tag -m "Release $tag" | Out-Null
