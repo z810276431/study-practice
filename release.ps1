@@ -792,8 +792,16 @@ try {
 
     $tagPushArgs = @('push', 'origin', "refs/tags/$tag")
     if ($Force) { $tagPushArgs += '--force' }
-    Invoke-Git @tagPushArgs | Out-Null
-    Write-Info "已推送标签 $tag。"
+    $githubTagLines = @(Invoke-Git ls-remote origin ('refs/tags/' + $tag) ('refs/tags/' + $tag + '^{}'))
+    $githubTagCommit = $null
+    foreach ($line in $githubTagLines) {
+        $columns = ([string]$line -split '\s+')
+        if ($columns.Count -ge 2 -and $columns[1] -eq ('refs/tags/' + $tag + '^{}')) { $githubTagCommit = $columns[0]; break }
+        if ($columns.Count -ge 2 -and $columns[1] -eq ('refs/tags/' + $tag) -and -not $githubTagCommit) { $githubTagCommit = $columns[0] }
+    }
+    if ($githubTagCommit -and $githubTagCommit -ne $localTagCommit) { throw "GitHub 已有不同提交的标签 $tag，拒绝覆盖。" }
+    if (-not $githubTagCommit) { Invoke-Git @tagPushArgs | Out-Null; Write-Info "已推送标签 $tag。" }
+    else { Write-Info "GitHub 已有同提交标签 $tag，保持不可变标签。" }
 
     # ---------- 9. Release
     Write-Step '创建或续传 GitHub 草稿 Release'
