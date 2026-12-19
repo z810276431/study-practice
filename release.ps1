@@ -234,11 +234,15 @@ function Ensure-GiteeRemote {
 function Invoke-GiteeGit {
     param([string]$ProjectRoot, [string[]]$GitArguments)
     $previous = @{ Prompt=$env:GIT_TERMINAL_PROMPT; AskPass=$env:GIT_ASKPASS; Token=$env:GITEE_TOKEN; Username=$env:GITEE_GIT_USERNAME }
+    $previousErrorAction = $ErrorActionPreference
     $askpass = Join-Path $env:TEMP ('practice-gitee-askpass-' + [guid]::NewGuid().ToString('N') + '.cmd')
     $script = "@echo off`r`necho %* | findstr /I /C:`"username`" >nul`r`nif not errorlevel 1 (echo %GITEE_GIT_USERNAME%) else (echo %GITEE_TOKEN%)`r`n"
     [IO.File]::WriteAllText($askpass, $script, [Text.Encoding]::ASCII)
     try {
         $env:GIT_TERMINAL_PROMPT='0'; $env:GIT_ASKPASS=$askpass; $env:GITEE_TOKEN=$script:GiteeToken; $env:GITEE_GIT_USERNAME='zhao-yuhai'
+        # Git writes normal fetch/push progress to stderr. With Stop this becomes
+        # a terminating PowerShell error before $LASTEXITCODE can be inspected.
+        $ErrorActionPreference='Continue'
         $output = & git -C $ProjectRoot -c credential.helper= @GitArguments 2>&1
         $code = $LASTEXITCODE
     }
@@ -249,6 +253,7 @@ function Invoke-GiteeGit {
             if ($null -eq $value) { Remove-Item ('Env:' + $name) -ErrorAction SilentlyContinue } else { Set-Item ('Env:' + $name) -Value $value }
         }
         if (Test-Path -LiteralPath $askpass -PathType Leaf) { Remove-Item -LiteralPath $askpass -Force }
+        $ErrorActionPreference = $previousErrorAction
     }
     if ($code -ne 0) { throw ('Gitee Git 操作失败：git ' + ($GitArguments -join ' ') + '。') }
     return $output
